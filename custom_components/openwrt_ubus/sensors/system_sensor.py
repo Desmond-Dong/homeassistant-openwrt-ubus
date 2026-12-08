@@ -21,6 +21,7 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -200,6 +201,34 @@ SENSOR_DESCRIPTIONS = [
 ]
 
 
+def _remove_stale_temperature_entities(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    current_unique_ids: set[str],
+) -> None:
+    """Remove leftover temperature entity registry entries from old formats.
+
+    The temperature keys changed across versions (hyphenated hwmon names,
+    the thermal_zone fallback's "type-index" names such as
+    "sensor3-thermal-3" vs today's "sensor3-thermal"). Registry entries
+    left behind by those versions have no live entity and would show
+    Unavailable forever, so remove them once at setup.
+    """
+    entity_registry = er.async_get(hass)
+    for entity_entry in er.async_entries_for_config_entry(entity_registry, entry.entry_id):
+        unique_id = entity_entry.unique_id or ""
+        if entity_entry.domain != "sensor" or entity_entry.platform != DOMAIN:
+            continue
+        if "_temperature_" not in unique_id or unique_id in current_unique_ids:
+            continue
+        _LOGGER.info(
+            "Removing stale temperature entity %s (unique_id %s no longer generated)",
+            entity_entry.entity_id,
+            unique_id,
+        )
+        entity_registry.async_remove(entity_entry.entity_id)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -264,6 +293,17 @@ async def async_setup_entry(
             )
             entities.append(SystemInfoSensor(coordinator, temp_description))
             known_temperature_sensors.add(sensor_name)
+
+        # Temperature keys changed across versions; registry entries left by
+        # older formats have no live entity and stay Unavailable forever.
+        # Only run with real temperature data so a transient failure cannot
+        # wipe valid entries.
+        if temperatures:
+            current_unique_ids = {
+                f"{entry.data[CONF_HOST]}_temperature_{name.replace('-', '_')}"
+                for name in temperatures
+            }
+            _remove_stale_temperature_entities(hass, entry, current_unique_ids)
 
     async def _handle_coordinator_update_async() -> None:
         """Create newly discovered temperature sensors after startup."""
