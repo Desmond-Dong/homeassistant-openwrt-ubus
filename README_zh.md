@@ -126,7 +126,7 @@ service uhttpd start && service uhttpd enable
 
 ### 路由器权限设置 🔐
 
-为了增强功能（主机名解析），请配置 ACL 权限：
+为了增强功能（系统/温度传感器、主机名解析、连接数统计），请配置 ACL 权限：
 
 #### 创建 ACL 配置
 ```bash
@@ -144,11 +144,27 @@ cat > /usr/share/rpcd/acl.d/root.json << 'EOF'
     "read": {
       "ubus": {
         "*": ["*"]
+      },
+      "file": {
+        "/proc/stat": [ "read" ],
+        "/proc/sys/net/netfilter/nf_conntrack_count": [ "read" ],
+        "/etc/ethers": [ "read" ],
+        "/tmp/dhcp.leases": [ "read" ],
+        "/var/dhcp.leases": [ "read" ],
+        "/sys/class/hwmon/": [ "read", "list" ],
+        "/sys/class/hwmon/*": [ "read", "list" ],
+        "/sys/class/hwmon/*/*": [ "read" ],
+        "/sys/class/thermal/": [ "read", "list" ],
+        "/sys/class/thermal/*": [ "read", "list" ],
+        "/sys/class/thermal/*/*": [ "read" ]
       }
     },
     "write": {
       "ubus": {
         "*": ["*"]
+      },
+      "file": {
+        "/usr/sbin/nlbw": [ "exec" ]
       }
     }
   }
@@ -160,7 +176,19 @@ EOF
 /etc/init.d/rpcd restart && /etc/init.d/uhttpd restart
 ```
 
+> **重要**：rpcd 权限分两层。`ubus` 控制能调用哪些 ubus 对象/方法；`file` 是 `file` 插件单独的路径级 ACL，约束 `file.read`/`file.list`/`file.exec`。较新版本的 OpenWrt 即使对 root 会话也强制执行 `file` 路径 ACL，缺少该段会导致 CPU/温度/连接数传感器和主机名解析失效（它们通过 `file.read` 读取 `/proc/stat`、`/sys/class/hwmon`、`/sys/class/thermal`、租约文件等）。
+
 > **重要**：没有 ACL 配置，设备名称可能显示为 MAC 地址而不是主机名。
+
+#### 出现 "Permission denied for ubus call" 时
+错误信息会指明被拒绝的具体调用（例如 `system.board` 或 `file.read`），可据此对照 ACL：
+
+- `system.info` / `system.board` → 在 `ubus` 段放行 `system`
+- `file.read`（CPU 占用 `/proc/stat`、连接数、租约文件、温度）→ 对应路径必须列在 `file` 段；仅 `"ubus": {"*": ["*"]}` **不**包含文件访问权限
+- `/sys/class/hwmon` / `/sys/class/thermal` 需要 `read` 和 `list` 两种权限才能发现温度分区
+- 每次修改 ACL 后必须重启 rpcd：`/etc/init.d/rpcd restart && /etc/init.d/uhttpd restart`
+
+重复出现的权限拒绝每种调用只会警告一次（附 ACL 提示），之后仅在 debug 级别输出，不会再刷屏。
 
 ## 🎛️ 功能与配置
 
@@ -559,6 +587,7 @@ switch:
 **⏰ 传感器未更新**
 - ✅ 检查 Home Assistant 日志中的连接错误：`设置 → 系统 → 日志`
 - ✅ 验证路由器权限允许访问系统信息
+- ✅ 如出现 `Permission denied for ubus call`，请参阅[出现 "Permission denied for ubus call" 时](#出现-permission-denied-for-ubus-call-时)——较新版本的 OpenWrt 即使对 root 也要求 `file` 路径 ACL
 - ✅ 测试系统数据访问：`ubus call system info && ubus call system board`
 - ✅ 检查 Home Assistant 和路由器之间的网络连接稳定性
 - ✅ 查看集成配置中的超时设置
@@ -680,6 +709,7 @@ custom_components/openwrt_ubus/
 **⏰ 传感器未更新**
 - ✅ 检查 Home Assistant 日志中的连接错误：`设置 → 系统 → 日志`
 - ✅ 验证路由器权限允许访问系统信息
+- ✅ 如出现 `Permission denied for ubus call`，请参阅[出现 "Permission denied for ubus call" 时](#出现-permission-denied-for-ubus-call-时)——较新版本的 OpenWrt 即使对 root 也要求 `file` 路径 ACL
 - ✅ 测试系统数据访问：`ubus call system info && ubus call system board`
 - ✅ 检查 Home Assistant 和路由器之间的网络连接稳定性
 - ✅ 查看集成配置中的超时设置

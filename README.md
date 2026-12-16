@@ -136,7 +136,7 @@ service uhttpd start && service uhttpd enable
 
 ### Router Permissions Setup 🔐
 
-For enhanced functionality (hostname resolution), configure ACL permissions:
+For enhanced functionality (system/temperature sensors, hostname resolution, connection tracking), configure ACL permissions:
 
 #### Create ACL Configuration
 ```bash
@@ -154,11 +154,27 @@ cat > /usr/share/rpcd/acl.d/root.json << 'EOF'
     "read": {
       "ubus": {
         "*": ["*"]
+      },
+      "file": {
+        "/proc/stat": [ "read" ],
+        "/proc/sys/net/netfilter/nf_conntrack_count": [ "read" ],
+        "/etc/ethers": [ "read" ],
+        "/tmp/dhcp.leases": [ "read" ],
+        "/var/dhcp.leases": [ "read" ],
+        "/sys/class/hwmon/": [ "read", "list" ],
+        "/sys/class/hwmon/*": [ "read", "list" ],
+        "/sys/class/hwmon/*/*": [ "read" ],
+        "/sys/class/thermal/": [ "read", "list" ],
+        "/sys/class/thermal/*": [ "read", "list" ],
+        "/sys/class/thermal/*/*": [ "read" ]
       }
     },
     "write": {
       "ubus": {
         "*": ["*"]
+      },
+      "file": {
+        "/usr/sbin/nlbw": [ "exec" ]
       }
     }
   }
@@ -169,11 +185,14 @@ EOF
 # Restart services to apply changes
 /etc/init.d/rpcd restart && /etc/init.d/uhttpd restart
 ```
+
+> **Important**: rpcd permissions have two layers. `ubus` controls which ubus objects/methods can be called; `file` is a separate path-based ACL enforced by the `file` plugin for `file.read`/`file.list`/`file.exec`. Recent OpenWrt releases enforce the `file` path ACL even for root sessions, so omitting it breaks the CPU/temperature/connection-count sensors and hostname resolution (they read `/proc/stat`, `/sys/class/hwmon`, `/sys/class/thermal`, lease files, etc. via `file.read`).
+
 #### For advanced users
 If you want to use a different user from root or have more fine grained control over root access over ubus, substitute "root.json" with "youruser.json" in the line below and inside json:
 ```bash
 # Create ACL file for Home Assistant
-cat > /usr/share/rpcd/acl.d/root.json << 'EOF'
+cat > /usr/share/rpcd/acl.d/youruser.json << 'EOF'
 {
   "root": {
     "description": "Home Assistant access",
@@ -187,16 +206,24 @@ cat > /usr/share/rpcd/acl.d/root.json << 'EOF'
         "network.device": [ "status" ],
         "network.wireless": [ "status" ],
         "dhcp": [ "ipv4leases", "ipv6leases" ],
-        "file": [ "read" ],
+        "file": [ "read", "list" ],
         "uci": [ "get" ],
         "rc": [ "list", "init" ],
-        "mwan3": [ "get" ]
+        "service": [ "list" ],
+        "mwan3": [ "status" ]
       },
       "file": {
         "/proc/stat": [ "read" ],
+        "/proc/sys/net/netfilter/nf_conntrack_count": [ "read" ],
         "/etc/ethers": [ "read" ],
         "/tmp/dhcp.leases": [ "read" ],
-        "/var/dhcp.leases": [ "read" ]
+        "/var/dhcp.leases": [ "read" ],
+        "/sys/class/hwmon/": [ "read", "list" ],
+        "/sys/class/hwmon/*": [ "read", "list" ],
+        "/sys/class/hwmon/*/*": [ "read" ],
+        "/sys/class/thermal/": [ "read", "list" ],
+        "/sys/class/thermal/*": [ "read", "list" ],
+        "/sys/class/thermal/*/*": [ "read" ]
       }
     },
     "write": {
@@ -211,11 +238,23 @@ cat > /usr/share/rpcd/acl.d/root.json << 'EOF'
     }
   }
 }
+
+EOF
 ```
 
 > **Important**: Without ACL configuration, device names may appear as MAC addresses instead of hostnames.
 
 > **NLBWMon note**: `file.exec` for `/usr/sbin/nlbw` is only required when the NLBWMon top-hosts sensor is enabled. AP-only or minimal OpenWrt installs can leave NLBWMon disabled.
+
+#### If you see "Permission denied for ubus call"
+The error message names the exact call that was rejected (for example `system.board` or `file.read`), so you can match it against your ACL:
+
+- `system.info` / `system.board` → allow `system` in the `ubus` section
+- `file.read` (CPU usage `/proc/stat`, connection count, lease files, temperatures) → the path must be listed in the `file` section; `ubus "*": ["*"]` alone does **not** grant file access
+- `/sys/class/hwmon` / `/sys/class/thermal` need both `read` and `list` to discover temperature zones
+- Restart `rpcd` after every ACL change: `/etc/init.d/rpcd restart && /etc/init.d/uhttpd restart`
+
+Repeated permission denials are logged once per call as a warning with an ACL hint; further occurrences are logged at debug level only, so they no longer flood the log.
 
 ## 🎛️ Features & Configuration
 
@@ -700,6 +739,7 @@ Fine-tune integration performance based on your network and router capabilities:
 **⏰ Sensors Not Updating**
 - ✅ Check Home Assistant logs for connection errors: `Settings → System → Logs`
 - ✅ Verify router permissions allow access to system information
+- ✅ If you see `Permission denied for ubus call`, follow [If you see "Permission denied for ubus call"](#if-you-see-permission-denied-for-ubus-call) — recent OpenWrt requires the `file` path ACL even for root
 - ✅ Test system data access: `ubus call system info && ubus call system board`
 - ✅ Check network connectivity stability between Home Assistant and router
 - ✅ Review timeout settings in integration configuration
