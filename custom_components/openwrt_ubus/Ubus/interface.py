@@ -273,7 +273,8 @@ class Ubus:
                                 elif error_code == UBUS_ERROR_PERMISSION_DENIED:
                                     _append_result(
                                         PermissionError(
-                                            f"Permission denied for ubus call: {error_msg}"
+                                            f"Permission denied for ubus call "
+                                            f"{rpcs[i].subsystem}.{rpcs[i].method} ({error_msg})"
                                         )
                                     )
                                 else:
@@ -288,7 +289,8 @@ class Ubus:
                                 elif error_code == UBUS_ERROR_PERMISSION_DENIED:
                                     _append_result(
                                         PermissionError(
-                                            f"Permission denied for ubus call: {error_msg}"
+                                            f"Permission denied for ubus call "
+                                            f"{rpcs[i].subsystem}.{rpcs[i].method} ({error_msg})"
                                         )
                                     )
                                 else:
