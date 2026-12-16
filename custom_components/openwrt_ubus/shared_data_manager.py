@@ -62,6 +62,9 @@ class SharedUbusDataManager:
         self._dhcp_name_mapping: Dict[str, Dict[str, str]] = {}  # DHCP lease hostname cache
         self._known_wifi_macs: set[str] = set()  # Cumulative MACs seen on WiFi
         self._wired_filter_warning_logged = False
+        # Permission denials come from the router's ubus ACL and repeat on
+        # every poll: log each scope once, then at debug level.
+        self._permission_errors_logged: set[str] = set()
 
         # Get timeout values from configuration (priority: options > data > default)
         system_timeout = entry.options.get(
@@ -199,17 +202,39 @@ class SharedUbusDataManager:
         interval = self._update_intervals.get(data_type, timedelta(minutes=1))
         return dt_util.utcnow() - self._last_update[data_type] > interval
 
+    def _log_permission_error(
+        self, scope: str, exc: Exception, hint: str | None = None
+    ) -> None:
+        """Log a permission denial once per scope, then at debug level.
+
+        Permission errors come from the router's ubus ACL and repeat on every
+        poll, so logging them at error level floods the log without adding
+        information.
+        """
+        if scope in self._permission_errors_logged:
+            _LOGGER.debug("Permission denied fetching %s: %s", scope, exc)
+            return
+        self._permission_errors_logged.add(scope)
+        _LOGGER.warning(
+            "Permission denied fetching %s: %s. %s Further occurrences are "
+            "logged at debug level.",
+            scope,
+            exc,
+            hint or "Check the ubus ACL for the configured user.",
+        )
+
     async def _fetch_system_info(self) -> Dict[str, Any]:
         """Fetch system information."""
         client = await self._get_ubus_client()
         try:
             system_info = await client.system_info()
             return {"system_info": system_info}
-        except PermissionError:
-            _LOGGER.warning(
-                "system.info is not available. "
-                "Check OpenWrt ubus ACL for 'system' permissions. "
-                "System sensors will be unavailable."
+        except PermissionError as exc:
+            self._log_permission_error(
+                "system_info",
+                exc,
+                "Check the ubus ACL for 'system' permissions. "
+                "System sensors will be unavailable.",
             )
             return {"system_info": {}}
         except Exception as exc:
@@ -222,10 +247,11 @@ class SharedUbusDataManager:
         try:
             system_stat = await client.system_stat()
             return {"system_stat": system_stat}
-        except PermissionError:
-            _LOGGER.warning(
-                "file.read /proc/stat is not available. "
-                "Check OpenWrt ubus ACL for 'file' read permissions on /proc/stat."
+        except PermissionError as exc:
+            self._log_permission_error(
+                "system_stat",
+                exc,
+                "Check the ubus ACL for 'file' read permissions on /proc/stat.",
             )
             return {"system_stat": {}}
         except Exception as exc:
@@ -238,6 +264,14 @@ class SharedUbusDataManager:
         try:
             board_info = await client.system_board()
             return {"system_board": board_info}
+        except PermissionError as exc:
+            self._log_permission_error(
+                "system_board",
+                exc,
+                "Check the ubus ACL for 'system' permissions. "
+                "Board information will be unavailable.",
+            )
+            return {"system_board": {}}
         except Exception as exc:
             _LOGGER.error("Error fetching system board: %s", exc)
             raise UpdateFailed(f"Error fetching system board: {exc}")
@@ -1101,33 +1135,25 @@ class SharedUbusDataManager:
         """Fetch system data in batch with auto-reconnect protection."""
         combined_data = {}
         system_client = await self._get_ubus_client()
+        fetchers = {
+            "system_info": system_client.system_info,
+            "system_board": system_client.system_board,
+            "system_stat": system_client.system_stat,
+        }
 
-        if "system_info" in system_types:
-            if await self._should_update("system_info"):
-                async with self._update_locks["system_info"]:
-                    system_info = await system_client.system_info()
-                    self._data_cache["system_info"] = system_info  # Store raw data
-                    self._last_update["system_info"] = dt_util.utcnow()
+        for data_type, fetch in fetchers.items():
+            if data_type in system_types:
+                if await self._should_update(data_type):
+                    async with self._update_locks[data_type]:
+                        try:
+                            self._data_cache[data_type] = await fetch()  # Store raw data
+                            self._last_update[data_type] = dt_util.utcnow()
+                        except PermissionError as exc:
+                            # ACL denial: keep previous data instead of failing
+                            # the whole batch, and log without repeating.
+                            self._log_permission_error(data_type, exc)
             # Use safe get to avoid KeyError if cache not yet populated
-            combined_data["system_info"] = self._data_cache.get("system_info", {})
-
-        if "system_board" in system_types:
-            if await self._should_update("system_board"):
-                async with self._update_locks["system_board"]:
-                    board_info = await system_client.system_board()
-                    self._data_cache["system_board"] = board_info  # Store raw data
-                    self._last_update["system_board"] = dt_util.utcnow()
-            # Use safe get to avoid KeyError if cache not yet populated
-            combined_data["system_board"] = self._data_cache.get("system_board", {})
-
-        if "system_stat" in system_types:
-            if await self._should_update("system_stat"):
-                async with self._update_locks["system_stat"]:
-                    system_stat = await system_client.system_stat()
-                    self._data_cache["system_stat"] = system_stat  # Store raw data
-                    self._last_update["system_stat"] = dt_util.utcnow()
-            # Use safe get to avoid KeyError if cache not yet populated
-            combined_data["system_stat"] = self._data_cache.get("system_stat", {})
+            combined_data[data_type] = self._data_cache.get(data_type, {})
 
         return combined_data
 
@@ -1199,6 +1225,13 @@ class SharedUbusDataManager:
                 self._last_update[data_type] = dt_util.utcnow()
                 # Return data in the expected format for coordinator
                 return data
+            except PermissionError as exc:
+                self._log_permission_error(data_type, exc)
+                # Return cached data if available
+                if data_type in self._data_cache:
+                    _LOGGER.debug("Returning cached data for %s", data_type)
+                    return {data_type: self._data_cache[data_type]}
+                raise
             except Exception as exc:
                 _LOGGER.error("Error fetching data for %s: %s", data_type, exc)
                 # Return cached data if available
@@ -1246,6 +1279,8 @@ class SharedUbusDataManager:
             try:
                 data = await self.get_data(data_type)
                 combined_data.update(data)
+            except PermissionError as exc:
+                self._log_permission_error(data_type, exc)
             except Exception as exc:
                 _LOGGER.error("Error fetching %s: %s", data_type, exc)
 
