@@ -427,15 +427,214 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
     };
   }
 
+  _nodeKindRank(node) {
+    switch (node?.type) {
+      case "router":
+        return 0;
+      case "ap":
+        return 1;
+      case "wireless_device":
+        return 2;
+      case "wired_device":
+        return 3;
+      default:
+        return 4;
+    }
+  }
+
+  _sortNodeIds(ids, nodeById) {
+    return [...ids].sort((a, b) => {
+      const rankDiff =
+        this._nodeKindRank(nodeById.get(a)) - this._nodeKindRank(nodeById.get(b));
+      if (rankDiff !== 0) {
+        return rankDiff;
+      }
+      return String(nodeById.get(a)?.label || a).localeCompare(
+        String(nodeById.get(b)?.label || b)
+      );
+    });
+  }
+
+  _computeTreeLayout(graph) {
+    const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
+
+    // Build a parent -> children forest from edges (router -> AP -> client -> service).
+    const rawChildren = new Map();
+    const parentIds = new Set();
+    const seenEdges = new Set();
+    for (const edge of graph.edges) {
+      if (!nodeById.has(edge.source) || !nodeById.has(edge.target)) {
+        continue;
+      }
+      if (edge.source === edge.target) {
+        continue;
+      }
+      const key = `${edge.source}->${edge.target}`;
+      if (seenEdges.has(key)) {
+        continue;
+      }
+      seenEdges.add(key);
+      if (!rawChildren.has(edge.source)) {
+        rawChildren.set(edge.source, []);
+      }
+      rawChildren.get(edge.source).push(edge.target);
+      parentIds.add(edge.target);
+    }
+    for (const [parent, children] of rawChildren) {
+      rawChildren.set(parent, this._sortNodeIds(children, nodeById));
+    }
+
+    const candidateRoots = this._sortNodeIds(
+      graph.nodes.filter((node) => !parentIds.has(node.id)).map((node) => node.id),
+      nodeById
+    );
+    const routerRoots = candidateRoots.filter((id) => nodeById.get(id)?.type === "router");
+    const otherRoots = candidateRoots.filter((id) => nodeById.get(id)?.type !== "router");
+
+    // Prune cycles / duplicate parents so each node is placed exactly once.
+    const forestChildren = new Map();
+    const forestRoots = [];
+    const seen = new Set();
+    const buildTree = (id) => {
+      if (seen.has(id)) {
+        return false;
+      }
+      seen.add(id);
+      const kids = [];
+      for (const child of rawChildren.get(id) || []) {
+        if (seen.has(child)) {
+          continue;
+        }
+        if (buildTree(child)) {
+          kids.push(child);
+        }
+      }
+      forestChildren.set(id, kids);
+      return true;
+    };
+    const routerRootIds = [];
+    for (const root of routerRoots) {
+      if (buildTree(root)) {
+        forestRoots.push(root);
+        routerRootIds.push(root);
+      }
+    }
+    for (const root of otherRoots) {
+      if (!buildTree(root)) {
+        continue;
+      }
+      // Disconnected leftovers (e.g. an offline device whose AP vanished) are
+      // placed under the router instead of next to it at the top level.
+      if (routerRootIds.length === 1) {
+        forestChildren.get(routerRootIds[0]).push(root);
+      } else {
+        forestRoots.push(root);
+      }
+    }
+    for (const node of graph.nodes) {
+      if (!seen.has(node.id) && buildTree(node.id)) {
+        if (routerRootIds.length === 1) {
+          forestChildren.get(routerRootIds[0]).push(node.id);
+        } else {
+          forestRoots.push(node.id);
+        }
+      }
+    }
+
+    const slotWidth = (id) => {
+      const node = nodeById.get(id);
+      if (node?.type === "protocol_zeroconf" || node?.type === "protocol_ssdp") {
+        return 160;
+      }
+      if (node?.type === "router") {
+        return 230;
+      }
+      if (node?.type === "ap") {
+        return 210;
+      }
+      return 180;
+    };
+
+    // Classic tidy-tree layout: each leaf owns a horizontal slot, parents are
+    // centered above their children.
+    const widths = new Map();
+    const computeWidth = (id) => {
+      const kids = forestChildren.get(id) || [];
+      const own = slotWidth(id);
+      const total = kids.length
+        ? Math.max(own, kids.reduce((sum, child) => sum + computeWidth(child), 0))
+        : own;
+      widths.set(id, total);
+      return total;
+    };
+    forestRoots.forEach(computeWidth);
+
+    const verticalGap = 150;
+    const rootGap = 80;
+    const positions = new Map();
+    const place = (id, left, depth) => {
+      const width = widths.get(id);
+      const kids = forestChildren.get(id) || [];
+      const childrenTotal = kids.reduce((sum, child) => sum + widths.get(child), 0);
+      let cursor = left + (width - childrenTotal) / 2;
+      for (const child of kids) {
+        place(child, cursor, depth + 1);
+        cursor += widths.get(child);
+      }
+      positions.set(id, { x: left + width / 2, y: depth * verticalGap });
+    };
+
+    const rootLefts = [];
+    let cursor = 0;
+    for (const root of forestRoots) {
+      rootLefts.push(cursor);
+      cursor += widths.get(root) + rootGap;
+    }
+    const totalWidth = cursor - (forestRoots.length ? rootGap : 0);
+    forestRoots.forEach((root, index) => {
+      place(root, rootLefts[index] - totalWidth / 2, 0);
+    });
+
+    return positions;
+  }
+
   _buildVisData(graph) {
     const style = getComputedStyle(this);
-    const apColor = style.getPropertyValue("--info-color").trim() || "#03a9f4";
-    const wirelessColor = style.getPropertyValue("--success-color").trim() || "#4caf50";
-    const wiredColor = style.getPropertyValue("--warning-color").trim() || "#ff9800";
-    const protocolColor = style.getPropertyValue("--secondary-text-color").trim() || "#9e9e9e";
+    const cssVar = (name, fallback) => style.getPropertyValue(name).trim() || fallback;
+    const palette = {
+      primary: cssVar("--primary-color", "#03a9f4"),
+      info: cssVar("--info-color", "#039be5"),
+      success: cssVar("--success-color", "#43a047"),
+      warning: cssVar("--warning-color", "#ffa600"),
+      text: cssVar("--primary-text-color", "#212121"),
+      secondaryText: cssVar("--secondary-text-color", "#727272"),
+      card: cssVar("--card-background-color", "#ffffff"),
+      divider: cssVar("--divider-color", "#e0e0e0"),
+    };
+    const offlineColor = {
+      background: "#bdbdbd",
+      border: "#9e9e9e",
+      highlight: { background: "#bdbdbd", border: "#757575" },
+    };
+    const positions = this._computeTreeLayout(graph);
 
     const nodes = graph.nodes.map((node) => {
-      const details = [node.secondary];
+      const details = [];
+      const rawLabel = String(node.label ?? "");
+      const label = rawLabel.length > 22 ? `${rawLabel.slice(0, 21)}…` : rawLabel;
+      if (label !== rawLabel) {
+        details.push(`Name: ${rawLabel}`);
+      }
+      if (node.secondary) {
+        details.push(node.secondary);
+      }
+      if (
+        node.ip_address &&
+        node.ip_address !== "Unknown IP" &&
+        node.ip_address !== node.label
+      ) {
+        details.push(`IP: ${node.ip_address}`);
+      }
       if (Array.isArray(node.details)) {
         details.push(...node.details);
       }
@@ -449,39 +648,113 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
         details.push(`Status: ${node.status}`);
       }
 
-      return {
+      const position = positions.get(node.id) || { x: 0, y: 0 };
+      const offline = node.connected === false || node.status === "offline";
+      const isProtocol =
+        node.type === "protocol_zeroconf" || node.type === "protocol_ssdp";
+      const base = {
         id: node.id,
-        label: node.label,
+        label,
         title: this._formatTitle(details),
-        physics: true,
-        shape: node.type === "protocol_zeroconf" || node.type === "protocol_ssdp" ? "box" : undefined,
-        size: node.type === "protocol_zeroconf" || node.type === "protocol_ssdp" ? 14 : undefined,
-        font: node.type === "protocol_zeroconf" || node.type === "protocol_ssdp" ? { size: 14 } : undefined,
-        color:
-          node.type === "ap"
-            ? apColor
-            : node.type === "wired_device"
-              ? wiredColor
-              : node.type === "wireless_device"
-                ? wirelessColor
-                : node.type === "protocol_zeroconf" || node.type === "protocol_ssdp"
-                  ? protocolColor
-                  : undefined,
+        x: position.x,
+        y: position.y,
+        physics: false,
         rawNode: node,
+      };
+
+      if (node.type === "router") {
+        return {
+          ...base,
+          shape: "box",
+          margin: { top: 12, right: 18, bottom: 12, left: 18 },
+          shapeProperties: { borderRadius: 12 },
+          color: {
+            background: palette.primary,
+            border: palette.primary,
+            highlight: { background: palette.primary, border: palette.text },
+          },
+          font: { color: "#ffffff", size: 16 },
+        };
+      }
+
+      if (node.type === "ap") {
+        return {
+          ...base,
+          shape: "box",
+          margin: { top: 8, right: 14, bottom: 8, left: 14 },
+          shapeProperties: { borderRadius: 10 },
+          color: {
+            background: palette.info,
+            border: palette.info,
+            highlight: { background: palette.info, border: palette.text },
+          },
+          font: { color: "#ffffff", size: 13 },
+        };
+      }
+
+      if (isProtocol) {
+        return {
+          ...base,
+          shape: "box",
+          margin: { top: 4, right: 8, bottom: 4, left: 8 },
+          shapeProperties: { borderRadius: 6 },
+          color: {
+            background: palette.divider,
+            border: palette.secondaryText,
+            highlight: { background: palette.divider, border: palette.primary },
+          },
+          font: { color: palette.secondaryText, size: 11 },
+        };
+      }
+
+      const isWired = node.type === "wired_device";
+      const accent = isWired ? palette.warning : palette.success;
+      return {
+        ...base,
+        shape: isWired ? "square" : "dot",
+        size: isWired ? 15 : 18,
+        color: offline
+          ? offlineColor
+          : {
+              background: accent,
+              border: accent,
+              highlight: { background: accent, border: palette.text },
+            },
+        font: {
+          color: offline ? palette.secondaryText : palette.text,
+          size: 13,
+        },
       };
     });
 
-    const edges = graph.edges.map((edge, index) => ({
-      id: `${edge.source}-${edge.target}-${index}`,
-      from: edge.source,
-      to: edge.target,
-      label: edge.label || undefined,
-      dashes: edge.kind === "protocol_zeroconf" || edge.kind === "protocol_ssdp",
-      color:
-        edge.kind === "protocol_zeroconf" || edge.kind === "protocol_ssdp"
-          ? { color: protocolColor }
-          : undefined,
-    }));
+    const edges = graph.edges.map((edge, index) => {
+      const active = edge.active !== false;
+      const isProtocol =
+        edge.kind === "protocol_zeroconf" || edge.kind === "protocol_ssdp";
+      const color = active ? palette.secondaryText : "#cfcfcf";
+      return {
+        id: `${edge.source}-${edge.target}-${index}`,
+        from: edge.source,
+        to: edge.target,
+        label: edge.label ? String(edge.label) : undefined,
+        dashes: isProtocol || !active,
+        width: isProtocol ? 1 : 1.6,
+        color: { color, highlight: palette.primary },
+        font: {
+          size: 10,
+          color: palette.secondaryText,
+          strokeWidth: 3,
+          strokeColor: palette.card,
+          align: "middle",
+        },
+        smooth: {
+          enabled: true,
+          type: "cubicBezier",
+          forceDirection: "vertical",
+          roundness: 0.45,
+        },
+      };
+    });
 
     return { nodes, edges };
   }
@@ -500,34 +773,27 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
       const data = this._buildVisData(mergedGraph);
       const options = {
         autoResize: true,
-        physics: {
-          enabled: true,
-          stabilization: {
-            enabled: true,
-            iterations: 150,
-            updateInterval: 25,
-            fit: true,
-          },
-          barnesHut: {
-            gravitationalConstant: -5000,
-            centralGravity: 0.18,
-            springLength: 220,
-            springConstant: 0.05,
-            damping: 0.12,
-          },
-        },
+        physics: { enabled: false },
+        layout: { improvedLayout: false },
         interaction: {
-          dragNodes: true,
+          dragNodes: false,
           dragView: true,
           zoomView: true,
           hover: true,
           tooltipDelay: 80,
         },
         nodes: {
-          shadow: true,
+          shadow: {
+            enabled: true,
+            color: "rgba(0, 0, 0, 0.12)",
+            size: 6,
+            x: 0,
+            y: 2,
+          },
         },
         edges: {
-          shadow: true,
+          arrows: { to: { enabled: false } },
+          shadow: false,
         },
       };
 
@@ -577,28 +843,62 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
     this._disposeNetwork();
 
     const graph = this._selectedGraph();
+    const summary = graph?.summary || {};
+    const summaryText = graph
+      ? [
+          `${summary.routers ?? 1} router${(summary.routers ?? 1) === 1 ? "" : "s"}`,
+          `${summary.aps ?? 0} AP${(summary.aps ?? 0) === 1 ? "" : "s"}`,
+          `${summary.wireless ?? 0} wireless`,
+          `${summary.wired ?? 0} wired`,
+          `${summary.online ?? 0} online`,
+        ].join(" · ")
+      : "";
     this.shadowRoot.innerHTML = `
       <style>
         :host { display:block; height:100%; }
-        .wrap { display:flex; flex-direction:column; gap:16px; padding:12px 16px 16px; height:100%; box-sizing:border-box; color:var(--primary-text-color); }
-        .header { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+        .wrap { display:flex; flex-direction:column; gap:12px; padding:12px 16px 16px; height:100%; box-sizing:border-box; color:var(--primary-text-color); }
+        .header { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; }
+        .heading { display:flex; flex-direction:column; gap:4px; }
         .title { font-size: 22px; font-weight: 600; }
-        .toolbar { display:flex; gap:10px; align-items:center; }
-        select, .refresh { border:1px solid var(--divider-color); background:var(--card-background-color); color:var(--primary-text-color); border-radius:10px; padding:10px 12px; }
-        .refresh { cursor:pointer; }
-        .panel { flex:1; min-height:calc(100vh - 110px); display:flex; border:1px solid var(--divider-color); border-radius:18px; background:var(--card-background-color); overflow:hidden; }
+        .summary { font-size: 13px; color: var(--secondary-text-color); }
+        .toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+        select, .btn { border:1px solid var(--divider-color); background:var(--card-background-color); color:var(--primary-text-color); border-radius:10px; padding:8px 12px; font-size:13px; }
+        .btn { cursor:pointer; }
+        .btn:hover { border-color: var(--primary-color); color: var(--primary-color); }
+        .legend { display:flex; flex-wrap:wrap; gap:6px 14px; font-size:12px; color:var(--secondary-text-color); }
+        .legend-item { display:inline-flex; align-items:center; gap:6px; }
+        .swatch { display:inline-block; width:12px; height:12px; border-radius:50%; }
+        .swatch.router { background: var(--primary-color, #03a9f4); border-radius:4px; }
+        .swatch.ap { background: var(--info-color, #039be5); border-radius:3px; }
+        .swatch.wireless { background: var(--success-color, #43a047); }
+        .swatch.wired { background: var(--warning-color, #ffa600); border-radius:2px; }
+        .swatch.offline { background: #bdbdbd; }
+        .swatch.protocol { background: var(--divider-color, #e0e0e0); border:1px solid var(--secondary-text-color, #727272); border-radius:2px; }
+        .panel { position:relative; flex:1; min-height:420px; display:flex; border:1px solid var(--divider-color); border-radius:18px; background:var(--card-background-color); overflow:hidden; }
         .state { padding:32px; color:var(--secondary-text-color); }
-        #network { width:100%; height:calc(100vh - 130px); min-height:calc(100vh - 130px); }
+        #network { flex:1; width:100%; height:100%; min-height:420px; }
       </style>
       <div class="wrap">
         <div class="header">
-          <div class="title">OpenWrt Topology</div>
+          <div class="heading">
+            <div class="title">OpenWrt Topology</div>
+            ${summaryText ? `<div class="summary">${this._escapeHtml(summaryText)}</div>` : ""}
+          </div>
           <div class="toolbar">
             <select id="entrySelect">
-              ${this._graphs.map((item) => `<option value="${item.entry_id}" ${item.entry_id === this._selectedEntryId ? "selected" : ""}>${item.title}</option>`).join("")}
+              ${this._graphs.map((item) => `<option value="${item.entry_id}" ${item.entry_id === this._selectedEntryId ? "selected" : ""}>${this._escapeHtml(item.title)}</option>`).join("")}
             </select>
-            <button class="refresh" id="refreshBtn">Refresh</button>
+            <button class="btn" id="fitBtn" title="Fit topology to view">Fit</button>
+            <button class="btn" id="refreshBtn">Refresh</button>
           </div>
+        </div>
+        <div class="legend">
+          <span class="legend-item"><span class="swatch router"></span>Router</span>
+          <span class="legend-item"><span class="swatch ap"></span>Access Point</span>
+          <span class="legend-item"><span class="swatch wireless"></span>Wireless client</span>
+          <span class="legend-item"><span class="swatch wired"></span>Wired client</span>
+          <span class="legend-item"><span class="swatch offline"></span>Offline</span>
+          <span class="legend-item"><span class="swatch protocol"></span>Discovery service</span>
         </div>
         <div class="panel">
           ${this._loading ? `<div class="state">Loading topology...</div>` : ""}
@@ -615,6 +915,15 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
         this._selectedEntryId = event.target.value;
         this._shouldFit = true;
         this._render();
+      });
+    }
+
+    const fitBtn = this.shadowRoot.getElementById("fitBtn");
+    if (fitBtn) {
+      fitBtn.addEventListener("click", () => {
+        if (this._network) {
+          this._network.fit({ animation: { duration: 250, easingFunction: "easeInOutQuad" } });
+        }
       });
     }
 
