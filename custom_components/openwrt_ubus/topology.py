@@ -321,6 +321,7 @@ async def _build_entry_topology(hass: HomeAssistant, entry: ConfigEntry) -> dict
                 "label": _format_device_label(device_data, mac),
                 "secondary": f"{mac} | {interface}",
                 "mac": mac,
+                "interface": interface,
                 "hostname": device_data.get("hostname"),
                 "ip_address": device_data.get("ip_address"),
                 "status": status,
