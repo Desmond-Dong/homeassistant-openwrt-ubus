@@ -20,6 +20,7 @@ const STRINGS = {
     summary_wireless: "Wireless clients",
     summary_wired: "Wired clients",
     summary_online: "Online",
+    summary_services: "Discovery services",
     graph: "Topology",
     details: "Details",
     legend_router: "Router",
@@ -27,6 +28,10 @@ const STRINGS = {
     legend_wireless: "Wireless client",
     legend_wired: "Wired client",
     legend_offline: "Offline",
+    legend_zeroconf: "Zeroconf service",
+    legend_ssdp: "SSDP service",
+    services_toggle: "Discovery services",
+    more_services: "more",
     wired_group: "Wired",
     wireless_direct: "Wireless (router)",
     no_clients: "No clients connected",
@@ -74,6 +79,7 @@ const STRINGS = {
     summary_wireless: "无线客户端",
     summary_wired: "有线客户端",
     summary_online: "在线",
+    summary_services: "发现服务",
     graph: "拓扑图",
     details: "详情",
     legend_router: "路由器",
@@ -81,6 +87,10 @@ const STRINGS = {
     legend_wireless: "无线客户端",
     legend_wired: "有线客户端",
     legend_offline: "离线",
+    legend_zeroconf: "Zeroconf 服务",
+    legend_ssdp: "SSDP 服务",
+    services_toggle: "发现服务",
+    more_services: "个",
     wired_group: "有线",
     wireless_direct: "无线（直连路由器）",
     no_clients: "暂无客户端连接",
@@ -124,6 +134,10 @@ const CARD_W = 172;
 const CARD_H = 62;
 const CARD_GAP = 10;
 const GROUP_COLS = 3;
+const CHIP_H = 20;
+const CHIP_GAP = 4;
+const CHIP_TOP_GAP = 10;
+const MAX_VISIBLE_SERVICES = 2;
 
 const navigateToPath = (path) => {
   window.history.pushState(null, "", path);
@@ -210,6 +224,75 @@ function serviceCountLabel(count, t) {
   return `${count} ${count === 1 ? t("service_one") : t("service_many")}`;
 }
 
+function serviceProtocol(service) {
+  return service?.type === "protocol_ssdp" ? "ssdp" : "zeroconf";
+}
+
+function serviceShortName(service) {
+  let name = String(service?.label || service?.discovery_type || "Service")
+    .replace(/\s*\((zeroconf|ssdp|dlna\/ssdp|upnp\/ssdp)\)\s*$/i, "")
+    .replace(/\.$/, "");
+  if (service?.type !== "protocol_ssdp") {
+    name = name.replace(/\.local$/i, "");
+    const discoveryType = String(service?.discovery_type || "").toLowerCase();
+    if (discoveryType && name.toLowerCase().endsWith(`.${discoveryType}`)) {
+      name = name.slice(0, -(discoveryType.length + 1));
+    }
+    name = name.replace(/\._[^.\s]+\._(?:tcp|udp)$/i, "");
+  }
+  return name;
+}
+
+function serviceChipLabel(service) {
+  const name = serviceShortName(service);
+  return hasValue(service?.port) ? `${name} :${service.port}` : name;
+}
+
+function serviceCellHeight(services, showServices) {
+  if (!showServices || !services.length) {
+    return CARD_H;
+  }
+  const visible = Math.min(services.length, MAX_VISIBLE_SERVICES);
+  const chipCount = visible + (services.length > visible ? 1 : 0);
+  return CARD_H + CHIP_TOP_GAP + chipCount * CHIP_H + (chipCount - 1) * CHIP_GAP;
+}
+
+function renderServiceChips(device, x, y, services, t, selection, showServices) {
+  if (!showServices || !services.length) {
+    return "";
+  }
+  const selected =
+    selection?.kind === device.type && String(selection.id) === String(device.id);
+  const offline = isOffline(device) ? " offline" : "";
+  const visible = services.slice(0, MAX_VISIBLE_SERVICES);
+  const extra = services.length - visible.length;
+  const chipStartY = y + CARD_H + CHIP_TOP_GAP;
+  const chipCount = visible.length + (extra > 0 ? 1 : 0);
+  const selectAttrs = `data-select-kind="${escapeHtml(device.type)}" data-select-id="${escapeHtml(device.id)}"`;
+
+  let out = `<line class="service-link${offline}" x1="${x + CARD_W / 2}" y1="${y + CARD_H}" x2="${x + CARD_W / 2}" y2="${chipStartY}"></line>`;
+  visible.forEach((service, index) => {
+    const chipY = chipStartY + index * (CHIP_H + CHIP_GAP);
+    const protocol = serviceProtocol(service);
+    const label = truncate(serviceChipLabel(service), 23);
+    out += `<g class="service-chip ${protocol}${offline}${selected ? " selected" : ""}" ${selectAttrs}>
+      <title>${escapeHtml(service.label || label)}</title>
+      <rect class="service-chip-box" x="${x}" y="${chipY}" width="${CARD_W}" height="${CHIP_H}" rx="6"></rect>
+      <circle class="service-dot" cx="${x + 12}" cy="${chipY + CHIP_H / 2}" r="3.2"></circle>
+      <text class="service-chip-text" x="${x + 21}" y="${chipY + 13.5}">${escapeHtml(label)}</text>
+    </g>`;
+  });
+  if (extra > 0) {
+    const chipY = chipStartY + (chipCount - 1) * (CHIP_H + CHIP_GAP);
+    out += `<g class="service-chip more${offline}${selected ? " selected" : ""}" ${selectAttrs}>
+      <title>${escapeHtml(`${extra} ${t("service_many")}`)}</title>
+      <rect class="service-chip-box" x="${x}" y="${chipY}" width="${CARD_W}" height="${CHIP_H}" rx="6"></rect>
+      <text class="service-chip-text" x="${x + CARD_W / 2}" y="${chipY + 13.5}" text-anchor="middle">${escapeHtml(`+${extra} ${t("more_services")}`)}</text>
+    </g>`;
+  }
+  return out;
+}
+
 function renderClientCard(device, x, y, services, t, selection) {
   const offline = isOffline(device);
   const selected =
@@ -256,7 +339,7 @@ function renderClientCard(device, x, y, services, t, selection) {
   </g>`;
 }
 
-function buildTopologySvg(mergedGraph, t, selection) {
+function buildTopologySvg(mergedGraph, t, selection, showServices = true) {
   const nodes = asArray(mergedGraph?.nodes);
   const edges = asArray(mergedGraph?.edges);
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
@@ -290,6 +373,16 @@ function buildTopologySvg(mergedGraph, t, selection) {
       servicesByDevice.set(edge.source, []);
     }
     servicesByDevice.get(edge.source).push(service);
+  }
+  for (const list of servicesByDevice.values()) {
+    list.sort((a, b) => {
+      const protocolA = serviceProtocol(a);
+      const protocolB = serviceProtocol(b);
+      if (protocolA !== protocolB) {
+        return protocolA === "zeroconf" ? -1 : 1;
+      }
+      return String(a.label || "").localeCompare(String(b.label || ""));
+    });
   }
 
   const apIds = new Set(aps.map((ap) => ap.id));
@@ -353,13 +446,26 @@ function buildTopologySvg(mergedGraph, t, selection) {
     group.cols = Math.max(1, Math.min(maxCols, count || 1));
     group.rows = Math.ceil(count / group.cols);
     group.width = GROUP_PAD * 2 + group.cols * CARD_W + (group.cols - 1) * CARD_GAP;
+    group.rowTops = [];
     if (count) {
-      group.height =
-        GROUP_HEADER_H +
-        10 +
-        group.rows * CARD_H +
-        (group.rows - 1) * CARD_GAP +
-        GROUP_PAD;
+      let cursor = 0;
+      for (let row = 0; row < group.rows; row += 1) {
+        group.rowTops.push(cursor);
+        const rowDevices = group.devices.slice(
+          row * group.cols,
+          (row + 1) * group.cols,
+        );
+        const rowHeight = rowDevices.reduce(
+          (max, device) =>
+            Math.max(
+              max,
+              serviceCellHeight(servicesByDevice.get(device.id) || [], showServices),
+            ),
+          CARD_H,
+        );
+        cursor += rowHeight + (row < group.rows - 1 ? CARD_GAP : 0);
+      }
+      group.height = GROUP_HEADER_H + 10 + cursor + GROUP_PAD;
     } else {
       group.height = GROUP_HEADER_H + 10 + 28 + GROUP_PAD;
     }
@@ -455,14 +561,17 @@ function buildTopologySvg(mergedGraph, t, selection) {
         const column = index % group.cols;
         const row = Math.floor(index / group.cols);
         const x = gx + GROUP_PAD + column * (CARD_W + CARD_GAP);
-        const y = contentTop + row * (CARD_H + CARD_GAP);
-        svg += renderClientCard(
+        const y = contentTop + group.rowTops[row];
+        const services = servicesByDevice.get(device.id) || [];
+        svg += renderClientCard(device, x, y, services, t, selection);
+        svg += renderServiceChips(
           device,
           x,
           y,
-          servicesByDevice.get(device.id) || [],
+          services,
           t,
           selection,
+          showServices,
         );
       });
     }
@@ -472,7 +581,7 @@ function buildTopologySvg(mergedGraph, t, selection) {
   if (router) {
     const selected =
       selection?.kind === "router" && String(selection.id) === String(router.id);
-    const title = truncate(router.label || "Router", 19);
+    const title = truncate(router.label || "Router", 25);
     const sub = truncate(router.secondary || "", 24);
     const meta = truncate(
       `${onlineCount}/${clientNodes.length} ${t("online")}`,
@@ -501,6 +610,7 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
     this._graphs = [];
     this._selectedEntryId = null;
     this._selection = null;
+    this._showServices = true;
     this._loading = false;
     this._error = null;
     this._lastUpdated = null;
@@ -518,6 +628,11 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
   _bindEvents() {
     this._shadow.addEventListener("click", (event) => {
       const action = event.target.closest?.("[data-action]");
+      if (action?.dataset.action === "toggle-services") {
+        this._showServices = !this._showServices;
+        this._render();
+        return;
+      }
       if (action?.dataset.action === "refresh") {
         this._fetchData();
         return;
@@ -1208,6 +1323,11 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
     const apNodes = nodes.filter((node) => node.type === "ap");
     const wirelessNodes = nodes.filter((node) => node.type === "wireless_device");
     const wiredNodes = nodes.filter((node) => node.type === "wired_device");
+    const serviceNodes = nodes.filter(
+      (node) => node.type === "protocol_zeroconf" || node.type === "protocol_ssdp",
+    );
+    const totalServices = serviceNodes.length;
+    const showServices = this._showServices && totalServices > 0;
     const clientNodes = [...wirelessNodes, ...wiredNodes];
     const onlineCount = clientNodes.filter((node) => !isOffline(node)).length;
 
@@ -1217,6 +1337,7 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
       [t("summary_wireless"), String(wirelessNodes.length)],
       [t("summary_wired"), String(wiredNodes.length)],
       [t("summary_online"), `${onlineCount}/${clientNodes.length}`],
+      [t("summary_services"), String(totalServices)],
     ]
       .map(
         ([label, value]) => `<div class="summary-item card">
@@ -1226,13 +1347,30 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
       )
       .join("");
 
+    const serviceLegend = [];
+    if (showServices && serviceNodes.some((node) => node.type === "protocol_zeroconf")) {
+      serviceLegend.push(
+        `<span><i class="legend-swatch zeroconf"></i>${escapeHtml(t("legend_zeroconf"))}</span>`,
+      );
+    }
+    if (showServices && serviceNodes.some((node) => node.type === "protocol_ssdp")) {
+      serviceLegend.push(
+        `<span><i class="legend-swatch ssdp"></i>${escapeHtml(t("legend_ssdp"))}</span>`,
+      );
+    }
     const legend = `<div class="legend">
       <span><i class="legend-swatch router"></i>${escapeHtml(t("legend_router"))}</span>
       <span><i class="legend-swatch ap"></i>${escapeHtml(t("legend_ap"))}</span>
       <span><i class="legend-swatch wireless"></i>${escapeHtml(t("legend_wireless"))}</span>
       <span><i class="legend-swatch wired"></i>${escapeHtml(t("legend_wired"))}</span>
       <span><i class="legend-swatch offline"></i>${escapeHtml(t("legend_offline"))}</span>
+      ${serviceLegend.join("")}
     </div>`;
+    const servicesToggle = totalServices
+      ? `<button class="toggle-button${this._showServices ? " active" : ""}" data-action="toggle-services" aria-pressed="${this._showServices}">
+          <span class="toggle-dot"></span>${escapeHtml(t("services_toggle"))} (${totalServices})
+        </button>`
+      : "";
 
     this._root.innerHTML = `<div class="page">
       ${header}
@@ -1244,9 +1382,12 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
               <h2>${escapeHtml(t("graph"))}</h2>
               <div class="section-sub">${escapeHtml(graph.title || graph.host || "")}</div>
             </div>
-            ${legend}
+            <div class="section-tools">
+              ${servicesToggle}
+              ${legend}
+            </div>
           </div>
-          <div class="graph-wrap">${buildTopologySvg(mergedGraph, t, selection)}</div>
+          <div class="graph-wrap">${buildTopologySvg(mergedGraph, t, selection, showServices)}</div>
         </section>
         <aside class="card details-card">
           <div class="section-head"><h2>${escapeHtml(t("details"))}</h2></div>
@@ -1371,6 +1512,32 @@ button:disabled { opacity: .65; cursor: wait; }
   flex-wrap: wrap;
   margin-bottom: 12px;
 }
+.section-tools {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.toggle-button {
+  min-height: 30px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--secondary-text-color, #6b7280);
+}
+.toggle-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--secondary-text-color, #9aa0a6);
+  display: inline-block;
+}
+.toggle-button.active {
+  color: var(--primary-text-color, #1f2937);
+  border-color: var(--teal-color, #009688);
+  background: color-mix(in srgb, var(--teal-color, #009688) 10%, transparent);
+}
+.toggle-button.active .toggle-dot { background: var(--teal-color, #009688); }
 .section-sub { margin-top: 3px; }
 .graph-card { padding-bottom: 12px; }
 .graph-wrap {
@@ -1452,6 +1619,42 @@ button:disabled { opacity: .65; cursor: wait; }
 .status-dot.online.wireless { fill: var(--success-color, #43a047); }
 .status-dot.online.wired { fill: var(--warning-color, #ffa600); }
 .status-dot.offline { fill: #9e9e9e; }
+.service-link {
+  stroke: var(--divider-color, rgba(127, 127, 127, .45));
+  stroke-width: 1.2;
+  stroke-dasharray: 3 3;
+  fill: none;
+}
+.service-chip { cursor: pointer; outline: none; }
+.service-chip-box {
+  fill: color-mix(in srgb, var(--secondary-text-color, #6b7280) 4%, var(--card-background-color, #fff));
+  stroke: var(--divider-color, rgba(127, 127, 127, .3));
+  stroke-width: 1;
+}
+.service-chip.zeroconf .service-chip-box {
+  stroke: color-mix(in srgb, var(--teal-color, #009688) 38%, var(--divider-color, rgba(127, 127, 127, .25)));
+}
+.service-chip.ssdp .service-chip-box {
+  stroke: color-mix(in srgb, var(--purple-color, #9c27b0) 38%, var(--divider-color, rgba(127, 127, 127, .25)));
+}
+.service-chip.more .service-chip-box {
+  stroke-dasharray: 3 2;
+  fill: transparent;
+}
+.service-chip:hover .service-chip-box { stroke-width: 1.7; }
+.service-chip.selected .service-chip-box {
+  stroke: var(--primary-color, #03a9f4);
+  stroke-width: 1.9;
+}
+.service-chip.zeroconf .service-dot { fill: var(--teal-color, #009688); }
+.service-chip.ssdp .service-dot { fill: var(--purple-color, #9c27b0); }
+.service-chip-text {
+  font-size: 10.5px;
+  fill: var(--secondary-text-color, #4b5563);
+  pointer-events: none;
+}
+.service-chip.more .service-chip-text { fill: var(--secondary-text-color, #6b7280); font-weight: 600; }
+.service-chip.offline, .service-link.offline { opacity: .6; }
 .legend {
   display: flex;
   align-items: center;
@@ -1467,6 +1670,8 @@ button:disabled { opacity: .65; cursor: wait; }
 .legend-swatch.wireless { background: var(--success-color, #43a047); }
 .legend-swatch.wired { background: var(--warning-color, #ffa600); border-radius: 2px; }
 .legend-swatch.offline { background: #9e9e9e; }
+.legend-swatch.zeroconf { background: var(--teal-color, #009688); }
+.legend-swatch.ssdp { background: var(--purple-color, #9c27b0); }
 .details-card { min-height: 260px; }
 .details-head {
   display: flex;
