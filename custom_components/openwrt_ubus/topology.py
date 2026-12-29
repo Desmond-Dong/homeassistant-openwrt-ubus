@@ -204,25 +204,56 @@ async def _build_entry_topology(hass: HomeAssistant, entry: ConfigEntry) -> dict
             "summary": {"routers": 0, "aps": 0, "wireless": 0, "wired": 0, "online": 0},
         }
 
-    combined = await data_manager.get_combined_data(["ap_info", "device_statistics", "wired_devices"])
+    combined = await data_manager.get_combined_data(
+        ["ap_info", "device_statistics", "wired_devices", "system_board", "system_info"]
+    )
     ap_info = combined.get("ap_info", {}) or {}
     wireless_devices = combined.get("device_statistics", {}) or {}
     wired_devices = combined.get("wired_devices", {}) or {}
+    board_info = combined.get("system_board", {}) or {}
+    system_info = combined.get("system_info", {}) or {}
 
     host = entry.data[CONF_HOST]
     router_node_id = f"router:{entry.entry_id}"
     now_ts = dt_util.utcnow().timestamp()
 
-    nodes: list[dict] = [
-        {
-            "id": router_node_id,
-            "type": "router",
-            "label": entry.title or host,
-            "secondary": host,
-            "status": "online",
-            "device_id": _device_id_for_identifier(hass, entry.entry_id, (DOMAIN, host)),
-        }
-    ]
+    router_node: dict = {
+        "id": router_node_id,
+        "type": "router",
+        "label": entry.title or host,
+        "secondary": host,
+        "status": "online",
+        "device_id": _device_id_for_identifier(hass, entry.entry_id, (DOMAIN, host)),
+    }
+    if isinstance(board_info, dict):
+        release = board_info.get("release")
+        firmware = None
+        if isinstance(release, dict):
+            firmware = release.get("description") or release.get("version")
+        elif release:
+            firmware = release
+        for key, value in (
+            ("hostname", board_info.get("hostname")),
+            ("model", board_info.get("model") or board_info.get("system")),
+            ("system", board_info.get("system") if board_info.get("model") else None),
+            ("kernel", board_info.get("kernel")),
+            ("firmware", firmware),
+        ):
+            if value:
+                router_node[key] = value
+    if isinstance(system_info, dict):
+        for key in ("uptime", "load"):
+            if system_info.get(key) is not None:
+                router_node[key] = system_info.get(key)
+        memory = system_info.get("memory")
+        if isinstance(memory, dict) and memory.get("total"):
+            router_node["memory"] = {
+                key: memory.get(key)
+                for key in ("total", "free", "available")
+                if memory.get(key) is not None
+            }
+
+    nodes: list[dict] = [router_node]
     edges: list[dict] = []
 
     ap_node_ids: dict[str, str] = {}
@@ -244,6 +275,15 @@ async def _build_entry_topology(hass: HomeAssistant, entry: ConfigEntry) -> dict
                 "type": "ap",
                 "label": label,
                 "secondary": secondary,
+                "ssid": ssid,
+                "interface": ap_device,
+                "mode": mode,
+                "band": band,
+                "channel": ap_data.get("channel"),
+                "frequency": ap_data.get("frequency"),
+                "encryption": ap_data.get("encryption"),
+                "txpower": ap_data.get("txpower"),
+                "hwmode": ap_data.get("hwmode"),
                 "status": "online",
                 "topology_last_seen": now_ts,
                 "device_id": _device_id_for_identifier(hass, entry.entry_id, (DOMAIN, f"{host}_ap_{ap_device}")),
@@ -287,9 +327,16 @@ async def _build_entry_topology(hass: HomeAssistant, entry: ConfigEntry) -> dict
                 "mac": mac,
                 "hostname": device_data.get("hostname"),
                 "ip_address": device_data.get("ip_address"),
+                "ap_ssid": device_data.get("ap_ssid"),
+                "ap_device": ap_device,
                 "status": status,
                 "connected": connected,
                 "signal": signal,
+                "signal_avg": device_data.get("signal_avg"),
+                "noise": device_data.get("noise"),
+                "connected_time": device_data.get("connected_time"),
+                "rx": device_data.get("rx"),
+                "tx": device_data.get("tx"),
                 "topology_last_seen": now_ts,
                 "device_id": _device_id_for_identifier(hass, entry.entry_id, (DOMAIN, mac)),
             }
@@ -324,6 +371,9 @@ async def _build_entry_topology(hass: HomeAssistant, entry: ConfigEntry) -> dict
                 "interface": interface,
                 "hostname": device_data.get("hostname"),
                 "ip_address": device_data.get("ip_address"),
+                "ipv4": device_data.get("ipv4"),
+                "ipv6": device_data.get("ipv6"),
+                "state": device_data.get("state"),
                 "status": status,
                 "connected": connected,
                 "confidence": confidence,

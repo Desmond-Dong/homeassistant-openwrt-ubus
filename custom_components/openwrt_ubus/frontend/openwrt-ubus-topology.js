@@ -60,6 +60,52 @@ const STRINGS = {
     port: "Port",
     open_device: "Open device",
     select_hint: "Click a node in the topology to inspect its details.",
+    tab_topology: "Topology",
+    tab_devices: "Devices",
+    tab_aps: "Access Points",
+    tab_services: "Services",
+    devices_subtitle: "Search, filter and inspect every client",
+    search_devices: "Search name, IP or MAC",
+    filter_all: "All",
+    filter_wireless: "Wireless",
+    filter_wired: "Wired",
+    filter_online: "Online",
+    filter_offline: "Offline",
+    col_device: "Device",
+    col_type: "Type",
+    col_connection: "Connection",
+    col_ip: "IP address",
+    col_signal_traffic: "Signal / Traffic",
+    col_services: "Services",
+    col_status: "Status",
+    col_actions: "Actions",
+    type_wireless_badge: "Wireless",
+    type_wired_badge: "Wired",
+    locate: "Locate",
+    no_devices: "No matching devices",
+    aps_subtitle: "Router details, radios and connected clients",
+    model: "Model",
+    firmware: "Firmware",
+    kernel: "Kernel",
+    uptime: "Uptime",
+    load: "Load average",
+    memory: "Memory",
+    frequency: "Frequency",
+    band: "Band",
+    mode: "Mode",
+    encryption: "Encryption",
+    txpower: "TX power",
+    link_state: "Link state",
+    ipv6_address: "IPv6 address",
+    connected_time: "Connected time",
+    traffic: "Traffic",
+    noise: "Noise",
+    services_subtitle: "Zeroconf and SSDP services discovered on your network",
+    no_services: "No discovery services found",
+    no_services_hint: "Services appear here when Home Assistant discovers them via Zeroconf or SSDP.",
+    unknown_device: "Unknown device",
+    service_protocol_zeroconf: "Zeroconf",
+    service_protocol_ssdp: "SSDP",
   },
   zh: {
     eyebrow: "OpenWrt",
@@ -119,6 +165,52 @@ const STRINGS = {
     port: "端口",
     open_device: "打开设备",
     select_hint: "点击拓扑中的节点查看详情。",
+    tab_topology: "拓扑",
+    tab_devices: "设备",
+    tab_aps: "接入点",
+    tab_services: "发现服务",
+    devices_subtitle: "搜索、筛选并查看所有客户端",
+    search_devices: "搜索名称、IP 或 MAC",
+    filter_all: "全部",
+    filter_wireless: "无线",
+    filter_wired: "有线",
+    filter_online: "在线",
+    filter_offline: "离线",
+    col_device: "设备",
+    col_type: "类型",
+    col_connection: "连接",
+    col_ip: "IP 地址",
+    col_signal_traffic: "信号 / 流量",
+    col_services: "服务",
+    col_status: "状态",
+    col_actions: "操作",
+    type_wireless_badge: "无线",
+    type_wired_badge: "有线",
+    locate: "定位",
+    no_devices: "没有匹配的设备",
+    aps_subtitle: "路由器信息、射频与已连接客户端",
+    model: "型号",
+    firmware: "固件",
+    kernel: "内核",
+    uptime: "运行时间",
+    load: "平均负载",
+    memory: "内存",
+    frequency: "频率",
+    band: "频段",
+    mode: "模式",
+    encryption: "加密方式",
+    txpower: "发射功率",
+    link_state: "链路状态",
+    ipv6_address: "IPv6 地址",
+    connected_time: "连接时长",
+    traffic: "流量",
+    noise: "噪声",
+    services_subtitle: "在网络中发现的 Zeroconf 与 SSDP 服务",
+    no_services: "未发现服务",
+    no_services_hint: "当 Home Assistant 通过 Zeroconf 或 SSDP 发现服务时会显示在这里。",
+    unknown_device: "未知设备",
+    service_protocol_zeroconf: "Zeroconf",
+    service_protocol_ssdp: "SSDP",
   },
 };
 
@@ -248,6 +340,154 @@ function serviceChipLabel(service) {
   return hasValue(service?.port) ? `${name} :${service.port}` : name;
 }
 
+function formatDuration(seconds) {
+  const total = Number(seconds);
+  if (!Number.isFinite(total) || total < 0) {
+    return "";
+  }
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = Math.floor(total % 60);
+  if (days) {
+    return `${days}d ${hours}h`;
+  }
+  if (hours) {
+    return `${hours}h ${minutes}m`;
+  }
+  if (minutes) {
+    return `${minutes}m ${secs}s`;
+  }
+  return `${secs}s`;
+}
+
+function formatBytes(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) {
+    return "";
+  }
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let index = 0;
+  let size = num;
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024;
+    index += 1;
+  }
+  const text = index === 0 || size >= 100 ? Math.round(size) : size.toFixed(1);
+  return `${text} ${units[index]}`;
+}
+
+function bytesValue(value) {
+  if (typeof value === "number") {
+    return value;
+  }
+  if (value && typeof value === "object" && typeof value.bytes === "number") {
+    return value.bytes;
+  }
+  return null;
+}
+
+function formatTraffic(node) {
+  const parts = [];
+  const rx = bytesValue(node?.rx);
+  const tx = bytesValue(node?.tx);
+  if (rx !== null) {
+    parts.push(`↓ ${formatBytes(rx)}`);
+  }
+  if (tx !== null) {
+    parts.push(`↑ ${formatBytes(tx)}`);
+  }
+  return parts.join("  ");
+}
+
+function formatLoad(load) {
+  if (!Array.isArray(load) || load.length < 3) {
+    return "";
+  }
+  return load
+    .slice(0, 3)
+    .map((value) => (Number(value) / 65536).toFixed(2))
+    .join(" / ");
+}
+
+function formatMemory(memory) {
+  if (!memory || typeof memory !== "object") {
+    return "";
+  }
+  const total = Number(memory.total);
+  if (!Number.isFinite(total) || total <= 0) {
+    return "";
+  }
+  const free = Number(memory.available ?? memory.free ?? 0);
+  const used = Math.max(0, total - free);
+  const percent = Math.round((used / total) * 100);
+  return `${formatBytes(used)} / ${formatBytes(total)} (${percent}%)`;
+}
+
+function formatPower(value) {
+  if (!hasValue(value)) {
+    return "";
+  }
+  if (typeof value === "number") {
+    return `${value} dBm`;
+  }
+  const text = String(value);
+  return /dbm/i.test(text) ? text : `${text} dBm`;
+}
+
+function formatChannel(node, t) {
+  const parts = [];
+  if (hasValue(node?.channel)) {
+    parts.push(`${t("channel_prefix")} ${node.channel}`);
+  }
+  if (hasValue(node?.frequency)) {
+    parts.push(`${node.frequency} MHz`);
+  }
+  return parts.join(" · ");
+}
+
+function collectServicesByDevice(nodes, edges) {
+  const nodeById = new Map(asArray(nodes).map((node) => [node.id, node]));
+  const servicesByDevice = new Map();
+  for (const edge of asArray(edges)) {
+    if (edge.kind !== "protocol_zeroconf" && edge.kind !== "protocol_ssdp") {
+      continue;
+    }
+    const service = nodeById.get(edge.target);
+    if (!service) {
+      continue;
+    }
+    if (!servicesByDevice.has(edge.source)) {
+      servicesByDevice.set(edge.source, []);
+    }
+    servicesByDevice.get(edge.source).push(service);
+  }
+  for (const list of servicesByDevice.values()) {
+    list.sort((a, b) => {
+      const protocolA = serviceProtocol(a);
+      const protocolB = serviceProtocol(b);
+      if (protocolA !== protocolB) {
+        return protocolA === "zeroconf" ? -1 : 1;
+      }
+      return String(a.label || "").localeCompare(String(b.label || ""));
+    });
+  }
+  return servicesByDevice;
+}
+
+function findParentNode(mergedGraph, node) {
+  if (!node) {
+    return null;
+  }
+  const edges = asArray(mergedGraph?.edges);
+  const nodes = asArray(mergedGraph?.nodes);
+  const edge = edges.find((item) => item.target === node.id);
+  if (!edge) {
+    return null;
+  }
+  return nodes.find((item) => item.id === edge.source) || null;
+}
+
 function serviceCellHeight(services, showServices) {
   if (!showServices || !services.length) {
     return CARD_H;
@@ -360,30 +600,7 @@ function buildTopologySvg(mergedGraph, t, selection, showServices = true) {
     }
   }
 
-  const servicesByDevice = new Map();
-  for (const edge of edges) {
-    if (edge.kind !== "protocol_zeroconf" && edge.kind !== "protocol_ssdp") {
-      continue;
-    }
-    const service = nodeById.get(edge.target);
-    if (!service) {
-      continue;
-    }
-    if (!servicesByDevice.has(edge.source)) {
-      servicesByDevice.set(edge.source, []);
-    }
-    servicesByDevice.get(edge.source).push(service);
-  }
-  for (const list of servicesByDevice.values()) {
-    list.sort((a, b) => {
-      const protocolA = serviceProtocol(a);
-      const protocolB = serviceProtocol(b);
-      if (protocolA !== protocolB) {
-        return protocolA === "zeroconf" ? -1 : 1;
-      }
-      return String(a.label || "").localeCompare(String(b.label || ""));
-    });
-  }
+  const servicesByDevice = collectServicesByDevice(nodes, edges);
 
   const apIds = new Set(aps.map((ap) => ap.id));
   const wirelessByAp = new Map();
@@ -611,6 +828,10 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
     this._selectedEntryId = null;
     this._selection = null;
     this._showServices = true;
+    this._activeTab = "topology";
+    this._deviceFilter = "all";
+    this._deviceSearch = "";
+    this._serviceFilter = "all";
     this._loading = false;
     this._error = null;
     this._lastUpdated = null;
@@ -628,6 +849,21 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
   _bindEvents() {
     this._shadow.addEventListener("click", (event) => {
       const action = event.target.closest?.("[data-action]");
+      if (action?.dataset.action === "set-tab") {
+        this._activeTab = action.dataset.tab || "topology";
+        this._render();
+        return;
+      }
+      if (action?.dataset.action === "device-filter") {
+        this._deviceFilter = action.dataset.filter || "all";
+        this._render();
+        return;
+      }
+      if (action?.dataset.action === "service-filter") {
+        this._serviceFilter = action.dataset.filter || "all";
+        this._render();
+        return;
+      }
       if (action?.dataset.action === "toggle-services") {
         this._showServices = !this._showServices;
         this._render();
@@ -635,6 +871,16 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
       }
       if (action?.dataset.action === "refresh") {
         this._fetchData();
+        return;
+      }
+      const locate = event.target.closest?.("[data-locate-kind]");
+      if (locate) {
+        this._selection = {
+          kind: locate.dataset.locateKind,
+          id: locate.dataset.locateId,
+        };
+        this._activeTab = "topology";
+        this._render();
         return;
       }
       const deviceButton = event.target.closest?.("[data-open-device]");
@@ -645,6 +891,22 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
       const target = event.target.closest?.("[data-select-kind]");
       if (target) {
         this._select(target.dataset.selectKind, target.dataset.selectId);
+      }
+    });
+    this._shadow.addEventListener("input", (event) => {
+      if (event.target?.id === "device-search") {
+        this._deviceSearch = event.target.value || "";
+        this._render();
+        const input = this._shadow.getElementById("device-search");
+        if (input) {
+          input.focus();
+          const end = input.value.length;
+          try {
+            input.setSelectionRange(end, end);
+          } catch (_err) {
+            // Ignore selection errors in older browsers.
+          }
+        }
       }
     });
     this._shadow.addEventListener("change", (event) => {
@@ -1141,22 +1403,10 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
             : "type_wireless";
     const statusPill = `<span class="pill ${offline ? "status-offline" : "status-online"}">${escapeHtml(offline ? t("offline") : t("online"))}</span>`;
 
-    const parentEdge = asArray(mergedGraph?.edges).find(
-      (edge) => edge.target === node.id,
-    );
-    const parentNode = parentEdge
-      ? asArray(mergedGraph?.nodes).find((item) => item.id === parentEdge.source)
-      : null;
-    const services = asArray(mergedGraph?.edges)
-      .filter(
-        (edge) =>
-          edge.source === node.id &&
-          (edge.kind === "protocol_zeroconf" || edge.kind === "protocol_ssdp"),
-      )
-      .map((edge) =>
-        asArray(mergedGraph?.nodes).find((item) => item.id === edge.target),
-      )
-      .filter(Boolean);
+    const nodes = asArray(mergedGraph?.nodes);
+    const edges = asArray(mergedGraph?.edges);
+    const parentNode = findParentNode(mergedGraph, node);
+    const services = collectServicesByDevice(nodes, edges).get(node.id) || [];
 
     const rows = [];
     const addRow = (label, value) => {
@@ -1167,33 +1417,59 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
 
     if (node.type === "router") {
       addRow(t("host"), node.secondary);
+      addRow(
+        t("hostname"),
+        node.hostname && node.hostname !== node.label ? node.hostname : null,
+      );
+      addRow(t("model"), node.model || node.system);
+      addRow(t("firmware"), node.firmware);
+      addRow(t("kernel"), node.kernel);
+      addRow(t("uptime"), formatDuration(node.uptime));
+      addRow(t("load"), formatLoad(node.load));
+      addRow(t("memory"), formatMemory(node.memory));
+      addRow(
+        t("summary_aps"),
+        String(nodes.filter((item) => item.type === "ap").length),
+      );
+      const clients = nodes.filter(
+        (item) =>
+          item.type === "wireless_device" || item.type === "wired_device",
+      );
+      addRow(
+        t("summary_online"),
+        `${clients.filter((item) => !isOffline(item)).length}/${clients.length}`,
+      );
     } else if (node.type === "ap") {
-      addRow(t("interface"), node.secondary);
-      if (hasValue(parentEdge?.label)) {
-        addRow(t("channel"), parentEdge.label);
-      }
-      const clients = asArray(mergedGraph?.nodes).filter(
+      addRow(t("interface"), node.interface || node.secondary);
+      addRow(t("mode"), node.mode);
+      addRow(t("channel"), formatChannel(node, t));
+      addRow(t("band"), node.band);
+      addRow(t("encryption"), node.encryption);
+      addRow(t("txpower"), formatPower(node.txpower));
+      const clients = nodes.filter(
         (item) =>
           item.type === "wireless_device" &&
-          asArray(mergedGraph?.edges).some(
-            (edge) => edge.source === node.id && edge.target === item.id,
-          ),
+          edges.some((edge) => edge.source === node.id && edge.target === item.id),
       );
-      addRow(t("clients_connected"), String(clients.length));
+      const onlineClients = clients.filter((item) => !isOffline(item)).length;
+      addRow(t("clients_connected"), `${onlineClients}/${clients.length}`);
     } else if (node.type === "wireless_device") {
-      addRow(t("connection"), parentNode?.label);
+      addRow(t("connection"), parentNode?.label || node.ap_ssid);
       addRow(
         t("hostname"),
         node.hostname && node.hostname !== node.label ? node.hostname : null,
       );
       addRow(
         t("ip_address"),
-        node.ip_address && node.ip_address !== "Unknown IP" ? node.ip_address : null,
+        node.ip_address && node.ip_address !== "Unknown IP"
+          ? node.ip_address
+          : null,
       );
       addRow(t("mac_address"), node.mac || node.secondary);
-      if (hasValue(node.signal)) {
-        addRow(t("signal"), `${node.signal} dBm`);
-      }
+      addRow(t("signal"), hasValue(node.signal) ? `${node.signal} dBm` : null);
+      addRow(t("noise"), hasValue(node.noise) ? `${node.noise} dBm` : null);
+      addRow(t("connected_time"), formatDuration(node.connected_time));
+      addRow(t("traffic"), formatTraffic(node));
     } else if (node.type === "wired_device") {
       addRow(t("interface"), wiredInterface(node));
       addRow(
@@ -1202,9 +1478,16 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
       );
       addRow(
         t("ip_address"),
-        node.ip_address && node.ip_address !== "Unknown IP" ? node.ip_address : null,
+        node.ip_address && node.ip_address !== "Unknown IP"
+          ? node.ip_address
+          : null,
+      );
+      addRow(
+        t("ipv6_address"),
+        node.ipv6 && node.ipv6 !== node.ip_address ? node.ipv6 : null,
       );
       addRow(t("mac_address"), node.mac || node.secondary);
+      addRow(t("link_state"), node.state);
       addRow(t("confidence"), node.confidence);
     }
 
@@ -1216,6 +1499,7 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
     if (services.length) {
       const items = services
         .map((service) => {
+          const protocol = serviceProtocol(service);
           const metaParts = [];
           if (hasValue(service.discovery_type)) {
             metaParts.push(service.discovery_type);
@@ -1224,11 +1508,17 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
             metaParts.push(`${t("port")} ${service.port}`);
           }
           const detailLines = asArray(service.details)
-            .filter(hasValue)
+            .filter(
+              (line) =>
+                hasValue(line) && !/^(Service|Port):/i.test(String(line)),
+            )
             .map((line) => `<div class="service-line">${escapeHtml(line)}</div>`)
             .join("");
           return `<div class="service-item">
-            <div class="service-title">${escapeHtml(service.label || service.discovery_type || "Service")}</div>
+            <div class="service-item-head">
+              <span class="protocol-badge ${protocol}">${escapeHtml(protocol === "ssdp" ? t("service_protocol_ssdp") : t("service_protocol_zeroconf"))}</span>
+              <span class="service-title">${escapeHtml(serviceShortName(service))}</span>
+            </div>
             ${metaParts.length ? `<div class="service-meta">${escapeHtml(metaParts.join(" · "))}</div>` : ""}
             ${detailLines}
           </div>`;
@@ -1248,6 +1538,534 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
     ${deviceButton}
     ${servicesHtml}
     <p class="hint">${escapeHtml(t("select_hint"))}</p>`;
+  }
+
+  _renderTabs(t, counts) {
+    const tabs = [
+      ["topology", t("tab_topology"), null],
+      ["devices", t("tab_devices"), counts.devices],
+      ["aps", t("tab_aps"), counts.aps],
+      ["services", t("tab_services"), counts.services],
+    ];
+    return `<nav class="tabs-bar" role="tablist">${tabs
+      .map(([id, label, count]) => {
+        const active = this._activeTab === id;
+        return `<button type="button" class="tab-button${active ? " active" : ""}" role="tab" aria-selected="${active}" data-action="set-tab" data-tab="${id}">
+          <span>${escapeHtml(label)}</span>${count === null ? "" : `<span class="tab-count">${count}</span>`}
+        </button>`;
+      })
+      .join("")}</nav>`;
+  }
+
+  _renderTopologyTab(ctx) {
+    const {
+      t,
+      graph,
+      mergedGraph,
+      selection,
+      selectedNode,
+      serviceNodes,
+      totalServices,
+      showServices,
+    } = ctx;
+    const serviceLegend = [];
+    if (showServices && serviceNodes.some((node) => node.type === "protocol_zeroconf")) {
+      serviceLegend.push(
+        `<span><i class="legend-swatch zeroconf"></i>${escapeHtml(t("legend_zeroconf"))}</span>`,
+      );
+    }
+    if (showServices && serviceNodes.some((node) => node.type === "protocol_ssdp")) {
+      serviceLegend.push(
+        `<span><i class="legend-swatch ssdp"></i>${escapeHtml(t("legend_ssdp"))}</span>`,
+      );
+    }
+    const legend = `<div class="legend">
+      <span><i class="legend-swatch router"></i>${escapeHtml(t("legend_router"))}</span>
+      <span><i class="legend-swatch ap"></i>${escapeHtml(t("legend_ap"))}</span>
+      <span><i class="legend-swatch wireless"></i>${escapeHtml(t("legend_wireless"))}</span>
+      <span><i class="legend-swatch wired"></i>${escapeHtml(t("legend_wired"))}</span>
+      <span><i class="legend-swatch offline"></i>${escapeHtml(t("legend_offline"))}</span>
+      ${serviceLegend.join("")}
+    </div>`;
+    const servicesToggle = totalServices
+      ? `<button type="button" class="toggle-button${this._showServices ? " active" : ""}" data-action="toggle-services" aria-pressed="${this._showServices}">
+          <span class="toggle-dot"></span>${escapeHtml(t("services_toggle"))} (${totalServices})
+        </button>`
+      : "";
+
+    return `<div class="layout">
+      <section class="card graph-card">
+        <div class="section-head">
+          <div>
+            <h2>${escapeHtml(t("graph"))}</h2>
+            <div class="section-sub">${escapeHtml(graph.title || graph.host || "")}</div>
+          </div>
+          <div class="section-tools">
+            ${servicesToggle}
+            ${legend}
+          </div>
+        </div>
+        <div class="graph-wrap">${buildTopologySvg(mergedGraph, t, selection, showServices)}</div>
+      </section>
+      <aside class="card details-card">
+        <div class="section-head"><h2>${escapeHtml(t("details"))}</h2></div>
+        ${this._renderDetails(selectedNode, mergedGraph, t)}
+      </aside>
+    </div>`;
+  }
+
+  _renderDevicesTab(ctx) {
+    const {
+      t,
+      mergedGraph,
+      edges,
+      wirelessNodes,
+      wiredNodes,
+      clientNodes,
+      onlineCount,
+      servicesByDevice,
+    } = ctx;
+    const query = String(this._deviceSearch || "").trim().toLowerCase();
+    const filter = this._deviceFilter || "all";
+    const filterCounts = {
+      all: clientNodes.length,
+      wireless: wirelessNodes.length,
+      wired: wiredNodes.length,
+      online: onlineCount,
+      offline: clientNodes.length - onlineCount,
+    };
+    const filterLabels = {
+      all: t("filter_all"),
+      wireless: t("filter_wireless"),
+      wired: t("filter_wired"),
+      online: t("filter_online"),
+      offline: t("filter_offline"),
+    };
+    const chips = Object.keys(filterLabels)
+      .map(
+        (key) => `<button type="button" class="chip-button${filter === key ? " active" : ""}" data-action="device-filter" data-filter="${key}">
+          ${escapeHtml(filterLabels[key])}<span class="chip-count">${filterCounts[key]}</span>
+        </button>`,
+      )
+      .join("");
+
+    const filtered = sortDevices(
+      clientNodes.filter((node) => {
+        if (filter === "wireless" && node.type !== "wireless_device") {
+          return false;
+        }
+        if (filter === "wired" && node.type !== "wired_device") {
+          return false;
+        }
+        if (filter === "online" && isOffline(node)) {
+          return false;
+        }
+        if (filter === "offline" && !isOffline(node)) {
+          return false;
+        }
+        if (!query) {
+          return true;
+        }
+        const parent = findParentNode(mergedGraph, node);
+        const haystack = [
+          node.label,
+          node.hostname,
+          node.mac,
+          node.ip_address,
+          node.ipv6,
+          node.ap_ssid,
+          node.interface,
+          node.secondary,
+          parent?.label,
+        ]
+          .filter(hasValue)
+          .join(" ")
+          .toLowerCase();
+        return haystack.includes(query);
+      }),
+    );
+
+    const rows = filtered
+      .map((node) => {
+        const offline = isOffline(node);
+        const isWired = node.type === "wired_device";
+        const parent = findParentNode(mergedGraph, node);
+        const parentEdge = edges.find((edge) => edge.target === node.id);
+        const connection = isWired
+          ? wiredInterface(node)
+          : parent?.label || node.ap_ssid || parentEdge?.label || "";
+        const ip =
+          node.ip_address && node.ip_address !== "Unknown IP" ? node.ip_address : "";
+        const secondaryIp = node.ipv6 && node.ipv6 !== ip ? node.ipv6 : "";
+        const services = servicesByDevice.get(node.id) || [];
+        const typeLabel = isWired
+          ? t("type_wired_badge")
+          : t("type_wireless_badge");
+        const traffic = formatTraffic(node);
+        let signalPrimary = "—";
+        const signalSub = [];
+        if (isWired) {
+          signalPrimary = node.state || wiredInterface(node) || "—";
+          if (traffic) {
+            signalSub.push(traffic);
+          }
+        } else {
+          signalPrimary = hasValue(node.signal) ? `${node.signal} dBm` : "—";
+          if (hasValue(node.noise)) {
+            signalSub.push(`${t("noise")} ${node.noise} dBm`);
+          }
+          if (traffic) {
+            signalSub.push(traffic);
+          }
+        }
+        const locateBtn = `<button type="button" class="mini-button" data-locate-kind="${escapeHtml(node.type)}" data-locate-id="${escapeHtml(node.id)}">${escapeHtml(t("locate"))}</button>`;
+        const openBtn = node.device_id
+          ? `<button type="button" class="mini-button primary-mini" data-open-device="${escapeHtml(node.device_id)}">${escapeHtml(t("open_device"))}</button>`
+          : "";
+        return `<tr>
+          <td>
+            <div class="device-cell">
+              <span class="status-dot-inline ${offline ? "offline" : isWired ? "wired" : "wireless"}"></span>
+              <div>
+                <div class="device-cell-title">${escapeHtml(node.label || node.mac || "")}</div>
+                <div class="device-cell-sub">${escapeHtml(node.mac || "")}</div>
+              </div>
+            </div>
+          </td>
+          <td><span class="type-badge ${isWired ? "wired" : "wireless"}">${escapeHtml(typeLabel)}</span></td>
+          <td>${escapeHtml(connection || "—")}</td>
+          <td>
+            <div>${escapeHtml(ip || "—")}</div>
+            ${secondaryIp ? `<div class="device-cell-sub">${escapeHtml(secondaryIp)}</div>` : ""}
+          </td>
+          <td>
+            <div>${escapeHtml(signalPrimary)}</div>
+            ${signalSub.length ? `<div class="device-cell-sub">${escapeHtml(signalSub.join(" · "))}</div>` : ""}
+          </td>
+          <td>${services.length ? `<span class="count-badge neutral">${services.length}</span>` : "—"}</td>
+          <td><span class="pill ${offline ? "status-offline" : "status-online"}">${escapeHtml(offline ? t("offline") : t("online"))}</span></td>
+          <td><div class="row-actions">${locateBtn}${openBtn}</div></td>
+        </tr>`;
+      })
+      .join("");
+
+    const table = filtered.length
+      ? `<div class="table-wrap">
+          <table class="devices-table">
+            <thead>
+              <tr>
+                <th>${escapeHtml(t("col_device"))}</th>
+                <th>${escapeHtml(t("col_type"))}</th>
+                <th>${escapeHtml(t("col_connection"))}</th>
+                <th>${escapeHtml(t("col_ip"))}</th>
+                <th>${escapeHtml(t("col_signal_traffic"))}</th>
+                <th>${escapeHtml(t("col_services"))}</th>
+                <th>${escapeHtml(t("col_status"))}</th>
+                <th>${escapeHtml(t("col_actions"))}</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>`
+      : `<div class="empty-inline">${escapeHtml(t("no_devices"))}</div>`;
+
+    return `<div class="tab-stack">
+      <div class="tab-header">
+        <div>
+          <h2>${escapeHtml(t("tab_devices"))}</h2>
+          <div class="section-sub">${escapeHtml(t("devices_subtitle"))}</div>
+        </div>
+        <div class="tab-header-meta">${filtered.length} / ${clientNodes.length}</div>
+      </div>
+      <section class="card">
+        <div class="table-toolbar">
+          <input type="search" id="device-search" class="search-input" placeholder="${escapeHtml(t("search_devices"))}" value="${escapeHtml(this._deviceSearch || "")}">
+          <div class="filter-chips">${chips}</div>
+        </div>
+        ${table}
+      </section>
+    </div>`;
+  }
+
+  _renderAccessPointsTab(ctx) {
+    const {
+      t,
+      edges,
+      routerNode,
+      apNodes,
+      wirelessNodes,
+      clientNodes,
+      onlineCount,
+      servicesByDevice,
+    } = ctx;
+    const infoItems = [];
+    const addInfo = (label, value) => {
+      if (hasValue(value)) {
+        infoItems.push(
+          `<div class="info-item"><div class="info-label">${escapeHtml(label)}</div><div class="info-value">${escapeHtml(value)}</div></div>`,
+        );
+      }
+    };
+    let routerCard = "";
+    if (routerNode) {
+      addInfo(t("host"), routerNode.secondary);
+      addInfo(
+        t("hostname"),
+        routerNode.hostname && routerNode.hostname !== routerNode.label
+          ? routerNode.hostname
+          : null,
+      );
+      addInfo(t("model"), routerNode.model || routerNode.system);
+      addInfo(t("firmware"), routerNode.firmware);
+      addInfo(t("kernel"), routerNode.kernel);
+      addInfo(t("uptime"), formatDuration(routerNode.uptime));
+      addInfo(t("load"), formatLoad(routerNode.load));
+      addInfo(t("memory"), formatMemory(routerNode.memory));
+      addInfo(t("summary_aps"), String(apNodes.length));
+      addInfo(
+        t("summary_online"),
+        `${onlineCount}/${clientNodes.length}`,
+      );
+      const routerActions = [
+        `<button type="button" class="mini-button" data-locate-kind="router" data-locate-id="${escapeHtml(routerNode.id)}">${escapeHtml(t("locate"))}</button>`,
+        routerNode.device_id
+          ? `<button type="button" class="mini-button primary-mini" data-open-device="${escapeHtml(routerNode.device_id)}">${escapeHtml(t("open_device"))}</button>`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("");
+      routerCard = `<section class="card router-card">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow">${escapeHtml(t("type_router"))}</div>
+            <h2>${escapeHtml(routerNode.label || routerNode.secondary || "")}</h2>
+          </div>
+          <div class="row-actions">${routerActions}</div>
+        </div>
+        <div class="info-grid">${infoItems.join("")}</div>
+      </section>`;
+    }
+
+    const apCards = apNodes
+      .map((ap) => {
+        const clients = sortDevices(
+          wirelessNodes.filter((device) =>
+            edges.some(
+              (edge) => edge.source === ap.id && edge.target === device.id,
+            ),
+          ),
+        );
+        const onlineClients = clients.filter((device) => !isOffline(device)).length;
+        const metaChips = [];
+        const channelText = formatChannel(ap, t);
+        if (channelText) {
+          metaChips.push(channelText);
+        }
+        if (hasValue(ap.band)) {
+          metaChips.push(`${t("band")}: ${ap.band}`);
+        }
+        if (hasValue(ap.mode)) {
+          metaChips.push(`${t("mode")}: ${ap.mode}`);
+        }
+        if (hasValue(ap.encryption)) {
+          metaChips.push(`${t("encryption")}: ${ap.encryption}`);
+        }
+        if (hasValue(ap.txpower)) {
+          metaChips.push(`${t("txpower")}: ${formatPower(ap.txpower)}`);
+        }
+        const clientRows = clients.length
+          ? clients
+              .map((device) => {
+                const offline = isOffline(device);
+                const services = servicesByDevice.get(device.id) || [];
+                const parts = [];
+                if (hasValue(device.signal)) {
+                  parts.push(`${device.signal} dBm`);
+                }
+                const ip =
+                  device.ip_address && device.ip_address !== "Unknown IP"
+                    ? device.ip_address
+                    : "";
+                if (ip) {
+                  parts.push(ip);
+                }
+                if (services.length) {
+                  parts.push(serviceCountLabel(services.length, t));
+                }
+                return `<button type="button" class="ap-client-row${offline ? " offline" : ""}" data-locate-kind="wireless_device" data-locate-id="${escapeHtml(device.id)}">
+                  <span class="status-dot-inline ${offline ? "offline" : "wireless"}"></span>
+                  <span class="ap-client-name">${escapeHtml(device.label || device.mac || "")}</span>
+                  <span class="ap-client-meta">${escapeHtml(parts.join(" · ") || "—")}</span>
+                </button>`;
+              })
+              .join("")
+          : `<div class="empty-inline">${escapeHtml(t("no_clients"))}</div>`;
+        return `<article class="card ap-card">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">${escapeHtml(t("type_ap"))}</div>
+              <h2>${escapeHtml(ap.label || ap.ssid || "")}</h2>
+              <div class="section-sub">${escapeHtml([ap.interface, ap.mode, ap.band].filter(hasValue).join(" · "))}</div>
+            </div>
+            <span class="pill status-online">${escapeHtml(t("online"))}</span>
+          </div>
+          ${metaChips.length ? `<div class="meta-chips">${metaChips.map((chip) => `<span class="meta-chip">${escapeHtml(chip)}</span>`).join("")}</div>` : ""}
+          <div class="ap-card-head">
+            <h3>${escapeHtml(t("clients_connected"))} <span class="count-badge neutral">${onlineClients}/${clients.length}</span></h3>
+            <button type="button" class="mini-button" data-locate-kind="ap" data-locate-id="${escapeHtml(ap.id)}">${escapeHtml(t("locate"))}</button>
+          </div>
+          <div class="ap-clients">${clientRows}</div>
+        </article>`;
+      })
+      .join("");
+
+    const apGrid = apNodes.length
+      ? `<div class="ap-grid">${apCards}</div>`
+      : `<div class="card empty-inline">${escapeHtml(t("no_data"))}</div>`;
+
+    return `<div class="tab-stack">
+      <div class="tab-header">
+        <div>
+          <h2>${escapeHtml(t("tab_aps"))}</h2>
+          <div class="section-sub">${escapeHtml(t("aps_subtitle"))}</div>
+        </div>
+      </div>
+      ${routerCard}
+      ${apGrid}
+    </div>`;
+  }
+
+  _renderServicesTab(ctx) {
+    const { t, nodes, servicesByDevice } = ctx;
+    const filter = this._serviceFilter || "all";
+    const allServices = [];
+    for (const list of servicesByDevice.values()) {
+      allServices.push(...list);
+    }
+    const counts = {
+      all: allServices.length,
+      zeroconf: allServices.filter(
+        (service) => serviceProtocol(service) === "zeroconf",
+      ).length,
+      ssdp: allServices.filter((service) => serviceProtocol(service) === "ssdp")
+        .length,
+    };
+    const filterDefs = [["all", t("filter_all"), counts.all]];
+    if (counts.zeroconf) {
+      filterDefs.push([
+        "zeroconf",
+        t("service_protocol_zeroconf"),
+        counts.zeroconf,
+      ]);
+    }
+    if (counts.ssdp) {
+      filterDefs.push(["ssdp", t("service_protocol_ssdp"), counts.ssdp]);
+    }
+    const chips = filterDefs
+      .map(
+        ([key, label, count]) =>
+          `<button type="button" class="chip-button${filter === key ? " active" : ""}" data-action="service-filter" data-filter="${key}">${escapeHtml(label)}<span class="chip-count">${count}</span></button>`,
+      )
+      .join("");
+
+    const nodeById = new Map(nodes.map((node) => [node.id, node]));
+    const groups = [];
+    for (const [deviceId, list] of servicesByDevice.entries()) {
+      const services = list.filter(
+        (service) =>
+          filter === "all" || serviceProtocol(service) === filter,
+      );
+      if (!services.length) {
+        continue;
+      }
+      groups.push({ host: nodeById.get(deviceId) || null, services });
+    }
+    groups.sort((a, b) =>
+      String(a.host?.label || "").localeCompare(String(b.host?.label || "")),
+    );
+
+    const groupCards = groups
+      .map(({ host, services }) => {
+        const hostTypeKey = host
+          ? host.type === "wireless_device"
+            ? "type_wireless"
+            : host.type === "wired_device"
+              ? "type_wired"
+              : "type_ap"
+          : "unknown_device";
+        const hostLabel = host?.label || host?.secondary || t("unknown_device");
+        const hostIp =
+          host?.ip_address && host.ip_address !== "Unknown IP"
+            ? host.ip_address
+            : "";
+        const hostSub = [hostIp, host?.mac].filter(hasValue).join(" · ");
+        const locate = host
+          ? `<button type="button" class="mini-button" data-locate-kind="${escapeHtml(host.type)}" data-locate-id="${escapeHtml(host.id)}">${escapeHtml(t("locate"))}</button>`
+          : "";
+        const items = services
+          .map((service) => {
+            const protocol = serviceProtocol(service);
+            const metaParts = [];
+            if (hasValue(service.discovery_type)) {
+              metaParts.push(service.discovery_type);
+            }
+            if (hasValue(service.port)) {
+              metaParts.push(`${t("port")} ${service.port}`);
+            }
+            const detailLines = asArray(service.details)
+              .filter(
+                (line) =>
+                  hasValue(line) && !/^(Service|Port):/i.test(String(line)),
+              )
+              .map(
+                (line) => `<div class="service-line">${escapeHtml(line)}</div>`,
+              )
+              .join("");
+            return `<div class="service-item">
+              <div class="service-item-head">
+                <span class="protocol-badge ${protocol}">${escapeHtml(protocol === "ssdp" ? t("service_protocol_ssdp") : t("service_protocol_zeroconf"))}</span>
+                <span class="service-title">${escapeHtml(serviceShortName(service))}</span>
+              </div>
+              ${metaParts.length ? `<div class="service-meta">${escapeHtml(metaParts.join(" · "))}</div>` : ""}
+              ${detailLines}
+            </div>`;
+          })
+          .join("");
+        return `<article class="card service-group-card">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">${escapeHtml(t(hostTypeKey))}</div>
+              <h2>${escapeHtml(hostLabel)}</h2>
+              ${hostSub ? `<div class="section-sub">${escapeHtml(hostSub)}</div>` : ""}
+            </div>
+            ${locate}
+          </div>
+          <div class="service-grid">${items}</div>
+        </article>`;
+      })
+      .join("");
+
+    return `<div class="tab-stack">
+      <div class="tab-header">
+        <div>
+          <h2>${escapeHtml(t("tab_services"))}</h2>
+          <div class="section-sub">${escapeHtml(t("services_subtitle"))}</div>
+        </div>
+      </div>
+      ${
+        allServices.length
+          ? `<div class="filter-chips">${chips}</div>`
+          : ""
+      }
+      ${
+        groups.length
+          ? groupCards
+          : `<div class="card empty-card">
+              <h2>${escapeHtml(t("no_services"))}</h2>
+              <p class="hint">${escapeHtml(t("no_services_hint"))}</p>
+            </div>`
+      }
+    </div>`;
   }
 
   _header(t, graphs, graph) {
@@ -1319,6 +2137,7 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
       : null;
 
     const nodes = asArray(mergedGraph.nodes);
+    const edges = asArray(mergedGraph.edges);
     const routerNodes = nodes.filter((node) => node.type === "router");
     const apNodes = nodes.filter((node) => node.type === "ap");
     const wirelessNodes = nodes.filter((node) => node.type === "wireless_device");
@@ -1330,6 +2149,11 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
     const showServices = this._showServices && totalServices > 0;
     const clientNodes = [...wirelessNodes, ...wiredNodes];
     const onlineCount = clientNodes.filter((node) => !isOffline(node)).length;
+    const servicesByDevice = collectServicesByDevice(nodes, edges);
+
+    if (!["topology", "devices", "aps", "services"].includes(this._activeTab)) {
+      this._activeTab = "topology";
+    }
 
     const summary = [
       [t("summary_routers"), String(routerNodes.length)],
@@ -1347,53 +2171,48 @@ class OpenWrtUbusTopologyPanel extends HTMLElement {
       )
       .join("");
 
-    const serviceLegend = [];
-    if (showServices && serviceNodes.some((node) => node.type === "protocol_zeroconf")) {
-      serviceLegend.push(
-        `<span><i class="legend-swatch zeroconf"></i>${escapeHtml(t("legend_zeroconf"))}</span>`,
-      );
+    const tabs = this._renderTabs(t, {
+      devices: clientNodes.length,
+      aps: apNodes.length,
+      services: totalServices,
+    });
+
+    const ctx = {
+      t,
+      graph,
+      mergedGraph,
+      edges,
+      selection,
+      selectedNode,
+      nodes,
+      routerNode: routerNodes[0] || null,
+      apNodes,
+      wirelessNodes,
+      wiredNodes,
+      serviceNodes,
+      clientNodes,
+      onlineCount,
+      totalServices,
+      showServices,
+      servicesByDevice,
+    };
+
+    let content;
+    if (this._activeTab === "devices") {
+      content = this._renderDevicesTab(ctx);
+    } else if (this._activeTab === "aps") {
+      content = this._renderAccessPointsTab(ctx);
+    } else if (this._activeTab === "services") {
+      content = this._renderServicesTab(ctx);
+    } else {
+      content = this._renderTopologyTab(ctx);
     }
-    if (showServices && serviceNodes.some((node) => node.type === "protocol_ssdp")) {
-      serviceLegend.push(
-        `<span><i class="legend-swatch ssdp"></i>${escapeHtml(t("legend_ssdp"))}</span>`,
-      );
-    }
-    const legend = `<div class="legend">
-      <span><i class="legend-swatch router"></i>${escapeHtml(t("legend_router"))}</span>
-      <span><i class="legend-swatch ap"></i>${escapeHtml(t("legend_ap"))}</span>
-      <span><i class="legend-swatch wireless"></i>${escapeHtml(t("legend_wireless"))}</span>
-      <span><i class="legend-swatch wired"></i>${escapeHtml(t("legend_wired"))}</span>
-      <span><i class="legend-swatch offline"></i>${escapeHtml(t("legend_offline"))}</span>
-      ${serviceLegend.join("")}
-    </div>`;
-    const servicesToggle = totalServices
-      ? `<button class="toggle-button${this._showServices ? " active" : ""}" data-action="toggle-services" aria-pressed="${this._showServices}">
-          <span class="toggle-dot"></span>${escapeHtml(t("services_toggle"))} (${totalServices})
-        </button>`
-      : "";
 
     this._root.innerHTML = `<div class="page">
       ${header}
       <div class="summary-grid">${summary}</div>
-      <div class="layout">
-        <section class="card graph-card">
-          <div class="section-head">
-            <div>
-              <h2>${escapeHtml(t("graph"))}</h2>
-              <div class="section-sub">${escapeHtml(graph.title || graph.host || "")}</div>
-            </div>
-            <div class="section-tools">
-              ${servicesToggle}
-              ${legend}
-            </div>
-          </div>
-          <div class="graph-wrap">${buildTopologySvg(mergedGraph, t, selection, showServices)}</div>
-        </section>
-        <aside class="card details-card">
-          <div class="section-head"><h2>${escapeHtml(t("details"))}</h2></div>
-          ${this._renderDetails(selectedNode, mergedGraph, t)}
-        </aside>
-      </div>
+      ${tabs}
+      ${content}
     </div>`;
   }
 }
@@ -1451,7 +2270,7 @@ h3 { margin: 18px 0 8px; font-size: 14px; font-weight: 600; }
   color: var(--secondary-text-color, #6b7280);
   font-size: 12px;
 }
-select, button {
+select, input[type="search"], button {
   font: inherit;
   color: var(--primary-text-color, #1f2937);
   background: var(--card-background-color, #fff);
@@ -1461,6 +2280,10 @@ select, button {
   min-height: 36px;
 }
 select { max-width: 260px; }
+select:focus, input[type="search"]:focus, button:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary-color, #03a9f4) 55%, transparent);
+  outline-offset: 1px;
+}
 button { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
 button:hover { border-color: var(--primary-color, #03a9f4); }
 button.primary {
@@ -1494,6 +2317,246 @@ button:disabled { opacity: .65; cursor: wait; }
   margin-bottom: 5px;
 }
 .summary-value { font-size: 23px; font-weight: 650; line-height: 1.1; }
+.tabs-bar {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--divider-color, rgba(127, 127, 127, .18));
+}
+.tab-button {
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 10px 10px 0 0;
+  background: transparent;
+  min-height: 40px;
+  padding: 8px 14px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--secondary-text-color, #6b7280);
+  gap: 7px;
+}
+.tab-button:hover {
+  border-color: transparent;
+  border-bottom-color: var(--divider-color, rgba(127, 127, 127, .4));
+  background: color-mix(in srgb, var(--primary-color, #03a9f4) 6%, transparent);
+}
+.tab-button.active {
+  color: var(--primary-color, #03a9f4);
+  border-bottom-color: var(--primary-color, #03a9f4);
+  background: color-mix(in srgb, var(--primary-color, #03a9f4) 8%, transparent);
+}
+.tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--secondary-text-color, #6b7280) 14%, transparent);
+  color: var(--secondary-text-color, #4b5563);
+}
+.tab-button.active .tab-count {
+  background: var(--primary-color, #03a9f4);
+  color: var(--text-primary-color, #fff);
+}
+.tab-stack { display: grid; gap: 16px; }
+.tab-header { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.tab-header h2 { font-size: 18px; }
+.tab-header-meta { color: var(--secondary-text-color, #6b7280); font-size: 13px; }
+.table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.search-input { min-width: 220px; max-width: 360px; flex: 1 1 240px; }
+.filter-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip-button {
+  min-height: 30px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--secondary-text-color, #6b7280);
+  gap: 5px;
+}
+.chip-button:hover { border-color: var(--primary-color, #03a9f4); }
+.chip-button.active {
+  color: var(--primary-color, #03a9f4);
+  border-color: var(--primary-color, #03a9f4);
+  background: color-mix(in srgb, var(--primary-color, #03a9f4) 10%, transparent);
+  font-weight: 600;
+}
+.chip-count { font-size: 11px; opacity: .8; }
+.table-wrap { width: 100%; overflow-x: auto; }
+.devices-table { width: 100%; min-width: 960px; border-collapse: collapse; }
+.devices-table th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--secondary-text-color, #6b7280);
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--divider-color, rgba(127, 127, 127, .2));
+  white-space: nowrap;
+}
+.devices-table td {
+  padding: 10px;
+  border-bottom: 1px dashed var(--divider-color, rgba(127, 127, 127, .14));
+  font-size: 13px;
+  vertical-align: middle;
+}
+.devices-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--primary-color, #03a9f4) 4%, transparent);
+}
+.device-cell { display: flex; align-items: center; gap: 9px; }
+.device-cell-title { font-weight: 600; }
+.device-cell-sub {
+  font-size: 11px;
+  color: var(--secondary-text-color, #6b7280);
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.status-dot-inline {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: 0 0 auto;
+}
+.status-dot-inline.wireless { background: var(--success-color, #43a047); }
+.status-dot-inline.wired { background: var(--warning-color, #ffa600); }
+.status-dot-inline.offline { background: #9e9e9e; }
+.type-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.type-badge.wireless {
+  color: var(--success-color, #2e7d32);
+  background: color-mix(in srgb, var(--success-color, #43a047) 14%, transparent);
+}
+.type-badge.wired {
+  color: var(--warning-color, #b26a00);
+  background: color-mix(in srgb, var(--warning-color, #ffa600) 16%, transparent);
+}
+.count-badge.neutral {
+  background: color-mix(in srgb, var(--secondary-text-color, #6b7280) 14%, transparent);
+  color: var(--secondary-text-color, #4b5563);
+}
+.mini-button {
+  min-height: 28px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.mini-button.primary-mini {
+  background: var(--primary-color, #03a9f4);
+  border-color: var(--primary-color, #03a9f4);
+  color: var(--text-primary-color, #fff);
+  font-weight: 600;
+}
+.row-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.empty-inline {
+  padding: 20px 12px;
+  text-align: center;
+  color: var(--secondary-text-color, #6b7280);
+  font-size: 13px;
+}
+.info-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+  margin-top: 4px;
+}
+.info-item {
+  border: 1px solid var(--divider-color, rgba(127, 127, 127, .16));
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--primary-color, #03a9f4) 3%, var(--card-background-color, #fff));
+}
+.info-label {
+  color: var(--secondary-text-color, #6b7280);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+.info-value { font-size: 14px; font-weight: 600; margin-top: 4px; overflow-wrap: anywhere; }
+.ap-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+.ap-card { display: flex; flex-direction: column; gap: 12px; }
+.ap-card .section-head { margin-bottom: 0; }
+.meta-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.meta-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--secondary-text-color, #4b5563);
+  background: color-mix(in srgb, var(--secondary-text-color, #6b7280) 10%, transparent);
+}
+.ap-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ap-card-head h3 { margin: 0; font-size: 13px; display: inline-flex; align-items: center; gap: 6px; }
+.ap-clients { display: grid; gap: 6px; }
+.ap-client-row {
+  width: 100%;
+  border: 1px solid var(--divider-color, rgba(127, 127, 127, .16));
+  border-radius: 9px;
+  background: transparent;
+  padding: 7px 9px;
+  min-height: 34px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+.ap-client-row:hover { border-color: var(--primary-color, #03a9f4); }
+.ap-client-row.offline { opacity: .65; }
+.ap-client-name {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ap-client-meta { font-size: 11px; color: var(--secondary-text-color, #6b7280); white-space: nowrap; }
+.service-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+.service-grid .service-item { margin-bottom: 0; }
+.service-group-card .section-head { margin-bottom: 10px; }
+.service-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.protocol-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.protocol-badge.zeroconf {
+  color: var(--teal-color, #00796b);
+  background: color-mix(in srgb, var(--teal-color, #009688) 15%, transparent);
+}
+.protocol-badge.ssdp {
+  color: var(--purple-color, #7b1fa2);
+  background: color-mix(in srgb, var(--purple-color, #9c27b0) 15%, transparent);
+}
 .layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 300px;
@@ -1763,6 +2826,10 @@ button:disabled { opacity: .65; cursor: wait; }
   .header-controls { justify-content: flex-start; }
   .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kv { grid-template-columns: 1fr; gap: 2px; }
+  .tab-button { padding: 8px 10px; }
+  .ap-grid { grid-template-columns: 1fr; }
+  .ap-client-row { grid-template-columns: auto minmax(0, 1fr); }
+  .ap-client-meta { grid-column: 2; white-space: normal; }
 }
 `;
 
