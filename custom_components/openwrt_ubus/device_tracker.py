@@ -15,7 +15,7 @@ from homeassistant.components.device_tracker import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import (
@@ -156,6 +156,66 @@ async def _migrate_device_tracker_unique_ids(
     _LOGGER.info("Migration completed: %d entities migrated", migrated_count)
 
 
+def _extract_mac_from_unique_id(unique_id: str | None, tracking_method: str) -> str | None:
+    """Extract a normalized MAC address from a device tracker unique_id."""
+    if not unique_id:
+        return None
+
+    mac_pattern = r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}"
+    if re.fullmatch(mac_pattern, unique_id):
+        return unique_id.upper()
+    if tracking_method == "combined" and "_" in unique_id:
+        candidate = unique_id.rsplit("_", 1)[-1]
+        if re.fullmatch(mac_pattern, candidate):
+            return candidate.upper()
+    return None
+
+
+def _restore_connection_types_from_registry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    coordinator: SharedDataUpdateCoordinator,
+    tracking_method: str,
+) -> None:
+    """Restore known wireless devices from the device registry hierarchy.
+
+    A device tracker linked to an AP device (via_device) was wireless when it
+    was last registered. Keeping that classification avoids falling back to a
+    stale ARP entry and showing a disconnected wireless device as wired.
+    """
+    entity_registry = er.async_get(hass)
+    device_registry = dr.async_get(hass)
+    host = entry.data[CONF_HOST]
+    devices = {
+        device.id: device
+        for device in dr.async_entries_for_config_entry(device_registry, entry.entry_id)
+    }
+
+    for entity_entry in er.async_entries_for_config_entry(entity_registry, entry.entry_id):
+        if (
+            entity_entry.domain != "device_tracker"
+            or entity_entry.platform != DOMAIN
+            or entity_entry.entity_id is None
+            or not entity_entry.device_id
+        ):
+            continue
+
+        mac_address = _extract_mac_from_unique_id(entity_entry.unique_id, tracking_method)
+        if not mac_address:
+            continue
+
+        device_entry = devices.get(entity_entry.device_id) or device_registry.async_get(entity_entry.device_id)
+        if not device_entry or not device_entry.via_device_id:
+            continue
+
+        via_device = devices.get(device_entry.via_device_id) or device_registry.async_get(device_entry.via_device_id)
+        if via_device and any(
+            identifier[0] == DOMAIN and str(identifier[1]).startswith(f"{host}_ap_")
+            for identifier in via_device.identifiers
+        ):
+            coordinator.restored_connection_types[mac_address] = "wireless"
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -230,6 +290,8 @@ async def async_setup_entry(
     coordinator.async_add_entities = async_add_entities
     coordinator.mac2name = {}  # For storing DHCP mappings
     coordinator.tracking_method = tracking_method  # Store tracking method
+    coordinator.restored_connection_types = {}
+    _restore_connection_types_from_registry(hass, entry, coordinator, tracking_method)
 
     # Store coordinator in hass.data for cross-router device tracking (only for uniqueid method)
     if tracking_method == "uniqueid":
@@ -494,69 +556,57 @@ class OpenwrtDeviceTracker(CoordinatorEntity, ScannerEntity):
         Returns:
             Tuple of (device_data, coordinator_host) or (None, None) if not found
         """
-        # First try the local coordinator (most likely case)
-        # Check WiFi devices (device_statistics)
-        device_stats = self.coordinator.data.get("device_statistics", {})
-        device_data = device_stats.get(self.mac_address) or device_stats.get(self.mac_address.upper())
+        coordinators: list[tuple[SharedDataUpdateCoordinator, str]] = [
+            (self.coordinator, self._host)
+        ]
 
-        if device_data and device_data.get("connected"):
-            self._is_wireless = True
-            return device_data, self._host
-
-        # Wireless devices must not fall back to wired (ARP) data
-        if not self._is_wireless:
-            # Check wired devices
-            wired_devices = self.coordinator.data.get("wired_devices", {})
-            wired_data = wired_devices.get(self.mac_address) or wired_devices.get(self.mac_address.upper())
-
-            if wired_data and wired_data.get("connected"):
-                return wired_data, self._host
-
-        # If not found locally and tracking method is uniqueid, search in all coordinators
         if self._tracking_method == "uniqueid":
             tracker_coordinators_key = "tracker_coordinators"
             all_coordinators = self.hass.data.get(DOMAIN, {}).get(tracker_coordinators_key, {})
-
-            for entry_id, other_coordinator in all_coordinators.items():
-                # Skip the coordinator we already checked
-                if other_coordinator == self.coordinator:
+            for other_coordinator in all_coordinators.values():
+                if other_coordinator is self.coordinator or not other_coordinator.data:
                     continue
+                other_host = other_coordinator.data_manager.entry.data[CONF_HOST]
+                coordinators.append((other_coordinator, other_host))
 
-                # Check if coordinator has data
-                if not other_coordinator.data:
-                    continue
+        # Wireless data takes priority across all routers. A wireless device
+        # connected through another AP still has an ARP entry on this router's
+        # LAN bridge, so checking local wired data first would misclassify it
+        # as wired.
+        for coordinator, host in coordinators:
+            device_stats = (coordinator.data or {}).get("device_statistics", {})
+            device_data = device_stats.get(self.mac_address) or device_stats.get(self.mac_address.upper())
+            if not device_data:
+                continue
 
-                # Look for device in this coordinator's WiFi data
-                other_stats = other_coordinator.data.get("device_statistics", {})
-                device_data = other_stats.get(self.mac_address) or other_stats.get(self.mac_address.upper())
-
-                if device_data and device_data.get("connected"):
-                    other_host = other_coordinator.data_manager.entry.data[CONF_HOST]
+            self._is_wireless = True
+            if device_data.get("connected"):
+                if host != self._host:
                     _LOGGER.debug(
                         "Device %s found on router %s (not on %s)",
                         self.mac_address,
-                        other_host,
+                        host,
                         self._host,
                     )
-                    return device_data, other_host
+                return device_data, host
 
-                # Wireless devices must not fall back to wired (ARP) data
-                if self._is_wireless:
+        # Only fall back to wired (ARP) data when the device has never been
+        # seen as wireless.
+        if not self._is_wireless:
+            for coordinator, host in coordinators:
+                wired_devices = (coordinator.data or {}).get("wired_devices", {})
+                wired_data = wired_devices.get(self.mac_address) or wired_devices.get(self.mac_address.upper())
+                if not wired_data or not wired_data.get("connected"):
                     continue
 
-                # Look for device in this coordinator's wired data
-                other_wired = other_coordinator.data.get("wired_devices", {})
-                wired_data = other_wired.get(self.mac_address) or other_wired.get(self.mac_address.upper())
-
-                if wired_data and wired_data.get("connected"):
-                    other_host = other_coordinator.data_manager.entry.data[CONF_HOST]
+                if host != self._host:
                     _LOGGER.debug(
                         "Device %s found in wired devices on router %s (not on %s)",
                         self.mac_address,
-                        other_host,
+                        host,
                         self._host,
                     )
-                    return wired_data, other_host
+                return wired_data, host
 
         # Not found anywhere
         return None, None
@@ -696,7 +746,11 @@ class OpenwrtDeviceTracker(CoordinatorEntity, ScannerEntity):
         if self._presence_fast:
             fast = self._presence_fast.get_connected(self._attr_mac_address)
             if fast is not None:
-                return self._check_consider_home(fast)
+                if fast or self._tracking_method != "uniqueid":
+                    return self._check_consider_home(fast)
+                # For uniqueid tracking, absence from this router's APs may
+                # mean the device roamed to another AP; let the cross-router
+                # coordinator check decide.
 
         # For uniqueid tracking, search across all routers
         if self._tracking_method == "uniqueid":
@@ -743,8 +797,9 @@ class OpenwrtDeviceTracker(CoordinatorEntity, ScannerEntity):
             # Use found_host for router attribute to show where device is actually connected
             current_router = found_host if found_host else self._host
         else:
-            device_stats = self.coordinator.data.get("device_statistics", {})
-            device_data = device_stats.get(self.mac_address) or device_stats.get(self.mac_address.upper())
+            device_data = self._device_data()
+            if device_data and not device_data.get("connected"):
+                device_data = None
             current_router = self._host
 
         attributes = {

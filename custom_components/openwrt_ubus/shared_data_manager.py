@@ -38,6 +38,7 @@ from .const import (
     DEFAULT_STA_SENSOR_TIMEOUT,
     DEFAULT_AP_SENSOR_TIMEOUT,
     DEFAULT_SERVICE_TIMEOUT,
+    DOMAIN,
     build_ubus_url,
 )
 from .extended_ubus import ExtendedUbus
@@ -974,6 +975,12 @@ class SharedUbusDataManager:
 
             # Get WiFi device MACs to filter out
             wifi_macs = set(self._known_wifi_macs)  # Cumulative: includes currently-offline WiFi devices
+            # A device connected to another AP managed by this integration
+            # still shows up in this router's ARP table; include all managed
+            # APs' known wireless MACs so it is not misclassified as wired.
+            for key, manager in self.hass.data.get(DOMAIN, {}).items():
+                if key.startswith("data_manager_") and manager is not self:
+                    wifi_macs.update(getattr(manager, "_known_wifi_macs", set()))
             try:
                 # Try to get device_statistics to filter WiFi devices
                 device_stats_data = await self.get_data("device_statistics")
@@ -983,10 +990,11 @@ class SharedUbusDataManager:
             except Exception as exc:
                 _LOGGER.debug("Could not get WiFi device list for filtering: %s", exc)
 
-            # Merge IPv4 and IPv6 neighbors by MAC address.  STALE/DELAY/
-            # PROBE/NOARP still mean a valid neighbor entry; only FAILED (and
-            # incomplete entries, which have no MAC anyway) are offline.
-            online_states = {"REACHABLE", "PERMANENT", "STALE", "DELAY", "PROBE", "NOARP"}
+            # Merge IPv4 and IPv6 neighbors by MAC address.  Only confirmed
+            # reachable states count as online; STALE/DELAY/PROBE/NOARP
+            # entries can linger after a device disconnects (especially for
+            # wireless clients behind another AP) and keep it falsely home.
+            online_states = {"REACHABLE", "PERMANENT"}
             wired_devices = {}
 
             for ip_version in ["ipv4", "ipv6"]:
