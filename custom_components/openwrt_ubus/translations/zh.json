@@ -28,7 +28,6 @@
           "enable_sta_sensors": "启用站点（WiFi设备）传感器",
           "enable_ap_sensors": "启用接入点传感器",
           "enable_eth_sensors": "启用网络接口传感器",
-          "enable_mwan3_sensors": "启用 mwan3 传感器（如果已安装 mwan3）",
           "enable_nlbwmon_sensors": "启用 NLBWMon 高带宽主机传感器",
           "enable_service_controls": "启用服务控制",
           "enable_device_kick_buttons": "启用设备踢出按钮（需要hostapd）",
@@ -91,7 +90,6 @@
           "enable_sta_sensors": "启用站点（WiFi设备）传感器",
           "enable_ap_sensors": "启用接入点传感器",
           "enable_eth_sensors": "启用网络接口传感器",
-          "enable_mwan3_sensors": "启用 mwan3 传感器（如果已安装 mwan3）",
           "enable_nlbwmon_sensors": "启用 NLBWMon 高带宽主机传感器",
           "enable_service_controls": "启用服务控制",
           "enable_device_kick_buttons": "启用设备踢出按钮",
@@ -106,7 +104,6 @@
           "qmodem_sensor_timeout": "调制解调器传感器更新间隔（秒）",
           "sta_sensor_timeout": "站点传感器更新间隔（秒）",
           "ap_sensor_timeout": "接入点传感器更新间隔（秒）",
-          "mwan3_sensor_timeout": "mwan3 状态更新间隔（秒）",
           "tracking_method": "设备跟踪方法",
           "enable_topology_panel": "在侧边栏显示拓扑面板",
           "consider_home": "离线保持延迟（秒）"
@@ -134,8 +131,6 @@
           "sta_sensor_timeout": "站点设备数据更新频率（10-300 秒）",
           "ap_sensor_timeout": "接入点数据更新频率（30-600 秒）",
           "tracking_method": "设备跟踪方法：'uniqueid' 仅使用 MAC 地址（设备在 AP 间漫游），'combined' 使用 AP+MAC（每个 AP 单独的实体）",
-          "mwan3_sensor_timeout": "mwan3 状态数据更新频率（30-600 秒）",
-          "enable_mwan3_sensors": "监控 mwan3 多 WAN 负载均衡状态",
           "consider_home": "设备最后一次出现后仍视为“在家”的秒数（0-1800）。设为 0 表示关闭。适用于 WiFi 漫游时短暂断开的设备"
         }
       },

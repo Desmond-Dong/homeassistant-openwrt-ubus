@@ -32,7 +32,6 @@ from .const import (
     CONF_ENABLE_SYSTEM_SENSORS,
     CONF_ENABLE_AP_SENSORS,
     CONF_ENABLE_ETH_SENSORS,
-    CONF_ENABLE_MWAN3_SENSORS,
     CONF_ENABLE_NLBWMON_SENSORS,
     DEFAULT_DHCP_SOFTWARE,
     DEFAULT_WIRELESS_SOFTWARE,
@@ -43,7 +42,6 @@ from .const import (
     DEFAULT_ENABLE_SYSTEM_SENSORS,
     DEFAULT_ENABLE_AP_SENSORS,
     DEFAULT_ENABLE_ETH_SENSORS,
-    DEFAULT_ENABLE_MWAN3_SENSORS,
     DHCP_SOFTWARES,
     DOMAIN,
     PLATFORMS,
@@ -137,7 +135,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             for attempt in range(1, 4):
                 try:
                     result = await create_coro()
-                    # list_mwan3 etc can return empty lists/dicts if not supported gracefully
+                    # Availability checks can return empty lists/dicts if not supported gracefully
                     if result:
                         _LOGGER.debug("%s availability check: True", check_name)
                         return True
@@ -161,12 +159,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             "Modem_ctrl", lambda: ubus.list_modem_ctrl()
         )
         hass.data[DOMAIN]["modem_ctrl_available"] = modem_ctrl_available
-
-        # Check for mwan3 availability and store the result
-        mwan3_available = await _check_availability(
-            "MWAN3", lambda: ubus.list_mwan3()
-        )
-        hass.data[DOMAIN]["mwan3_available"] = mwan3_available
 
         # Check for nlbwmon availability/permission and store the result
         nlbwmon_available = await _check_availability(
@@ -429,20 +421,13 @@ async def _cleanup_disabled_sensor_devices(hass: HomeAssistant, entry: ConfigEnt
         entry.data.get(CONF_ENABLE_ETH_SENSORS, DEFAULT_ENABLE_ETH_SENSORS),
     )
 
-    # Check if MWAN3 sensors are disabled
-    mwan3_enabled = entry.options.get(
-        CONF_ENABLE_MWAN3_SENSORS,
-        entry.data.get(CONF_ENABLE_MWAN3_SENSORS, DEFAULT_ENABLE_MWAN3_SENSORS),
-    )
-
     _LOGGER.debug(
-        "Sensor states - System: %s, QModem: %s, STA: %s, AP: %s, ETH: %s, MWAN3: %s",
+        "Sensor states - System: %s, QModem: %s, STA: %s, AP: %s, ETH: %s",
         system_enabled,
         qmodem_enabled,
         sta_enabled,
         ap_enabled,
         eth_enabled,
-        mwan3_enabled,
     )
 
     # List all current devices for debugging
@@ -513,7 +498,6 @@ async def _cleanup_disabled_sensor_devices(hass: HomeAssistant, entry: ConfigEnt
         sensors = [
             ("AP", ap_enabled, f"{host}_ap"),
             ("ETH", eth_enabled, f"{host}_eth"),
-            ("MWAN3", mwan3_enabled, f"{host}_mwan3"),
         ]
         for name, enabled, device_id in sensors:
             if enabled:
@@ -530,8 +514,28 @@ async def _cleanup_disabled_sensor_devices(hass: HomeAssistant, entry: ConfigEnt
             device_registry.async_remove_device(main_device.id)
             _LOGGER.debug("Removed %d %s sub-devices", removed_count, name)
 
-    # Remove orphaned devices (devices with no entities)
+    # MWAN3 support was removed; clean up leftover devices and entities.
     entity_reg = er.async_get(hass)
+    for device in entry_devices:
+        is_mwan3_device = any(
+            identifier[0] == DOMAIN
+            and (
+                str(identifier[1]) == f"{host}_mwan3"
+                or str(identifier[1]).startswith(f"{host}_mwan3_intf_")
+                or str(identifier[1]).startswith(f"{host}_mwan3_policy_")
+            )
+            for identifier in device.identifiers
+        )
+        if not is_mwan3_device or device_registry.async_get(device.id) is None:
+            continue
+        for entity_entry in er.async_entries_for_device(
+            entity_reg, device.id, include_disabled_entities=True
+        ):
+            entity_reg.async_remove(entity_entry.entity_id)
+        device_registry.async_remove_device(device.id)
+        _LOGGER.info("Removed legacy MWAN3 device %s", device.identifiers)
+
+    # Remove orphaned devices (devices with no entities)
     for device in entry_devices:
         if not any(identifier[0] == DOMAIN for identifier in device.identifiers):
             continue
@@ -588,7 +592,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # Clean up modem_ctrl availability data if no more entries
         if len([e for e in hass.config_entries.async_entries(DOMAIN) if e.entry_id != entry.entry_id]) == 0:
             hass.data[DOMAIN].pop("modem_ctrl_available", None)
-            hass.data[DOMAIN].pop("mwan3_available", None)
             hass.data[DOMAIN].pop("nlbwmon_available", None)
 
         # Allow re-registration of topology panel on next setup (e.g. option change)
