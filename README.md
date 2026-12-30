@@ -58,16 +58,9 @@ Monitor and control OpenWrt system resources and services:
 - **🔧 Service Monitoring**: Real-time status monitoring of critical services like dnsmasq, dropbear, firewall, network, uhttpd, wpad
 - **📈 Performance Tracking**: Continuous monitoring of system health metrics and resource utilization
 
-### 5️⃣ QModem Management
-Monitor 4G/5G cellular modem information managed by QModem:
-- **📶 Signal Quality**: Track signal strength, quality indicators, and network registration status
-- **🌡️ Modem Health**: Monitor temperature, power levels, and operational status
-- **📊 Connection Stats**: View data usage, connection uptime, and network operator information
-- **🔗 Network Details**: Display cell tower information, network technology (4G/5G), and connection modes
-
-### 6️⃣ Via Device Implementation
+### 5️⃣ Via Device Implementation
 Proper device hierarchy with via_device relationships:
-- **🏠 Router Level**: Main router device showing all connected AP interfaces and QModem as sub-devices
+- **🏠 Router Level**: Main router device showing all connected AP interfaces as sub-devices
 - **📡 AP Interface Level**: Each AP interface as a device showing all connected STA devices
 - **📱 Device Navigation**: Easy navigation between router → AP interface → connected devices in Home Assistant UI
 - **🔗 Logical Grouping**: Intuitive device organization matching real network topology
@@ -276,7 +269,6 @@ Repeated permission denials are logged once per call as a warning with an ACL hi
 | 🌐 **DHCP Software** | DHCP client detection | dnsmasq | dnsmasq, odhcpd, /etc/ethers, none |
 | 🚫 **Device Tracking Method** | Choose between tracking methods | combined | combined/uniqueid |
 | ⏱️ **System Timeout** | System data fetch timeout | 30s | 5s-300s |
-| 📊 **QModem Timeout** | QModem data fetch timeout | 30s | 5s-300s |
 | ⚡ **Fast Presence** | Near-real-time device tracker updates | Disabled | Enabled/Disabled |
 
 #### ⚡ Fast Presence Detection
@@ -414,20 +406,6 @@ The integration provides essential system monitoring with the following sensors:
 - `sensor.openwrt_memory_available` - Available memory for applications
 - `sensor.openwrt_memory_buffers` - Memory used for buffers
 - `sensor.openwrt_memory_cached` - Memory used for file system cache
-
-#### QModem LTE/4G/5G Support
-Monitor cellular modem status for routers with LTE/4G/5G capabilities.
-
-![QModem Information](imgs/qmodem_info.png)
-*QModem sensors showing LTE signal strength, connection status, and data usage*
-
-**QModem Sensors Include:**
-- **Signal Strength & Quality**: RSSI, SINR, and signal quality indicators
-- **Connection Status**: Registration state, connection uptime, and network availability
-- **Data Usage Statistics**: Transmitted and received data volumes
-- **Network Information**: Operator name, cell tower ID, and technology type (4G/5G)
-- **Modem Health**: Temperature monitoring and operational status
-- **Connection Details**: IP address assignment and connection mode information
 
 ---
 
@@ -682,8 +660,6 @@ Fine-tune integration performance based on your network and router capabilities:
 
 - **System Sensor Timeout**: How long to wait for system data collection (5-300 seconds)
   - *Recommended*: 30s for most routers, 60s for older hardware
-- **QModem Timeout**: Timeout for LTE/4G/5G modem queries (5-300 seconds)  
-  - *Recommended*: 30s for stable connections, 120s for weak signal areas
 - **Service Timeout**: Timeout for service control operations (5-300 seconds)
   - *Recommended*: 30s for local operations, 60s for complex service chains
 
@@ -808,7 +784,6 @@ custom_components/openwrt_ubus/
 ├── sensors/                # Individual sensor platform modules
 │   ├── __init__.py
 │   ├── system_sensor.py    # System information sensors (uptime, memory, load)
-│   ├── qmodem_sensor.py    # QModem/LTE sensors (signal, connection, data)
 │   ├── sta_sensor.py       # Wireless station sensors (per-device metrics)
 │   └── ap_sensor.py        # Access Point sensors (interface status)
 └── translations/           # Localization files for multi-language support

@@ -27,7 +27,6 @@ from .const import (
     CONF_USE_HTTPS,
     CONF_PORT,
     CONF_ENDPOINT,
-    CONF_ENABLE_QMODEM_SENSORS,
     CONF_ENABLE_STA_SENSORS,
     CONF_ENABLE_SYSTEM_SENSORS,
     CONF_ENABLE_AP_SENSORS,
@@ -37,7 +36,6 @@ from .const import (
     DEFAULT_WIRELESS_SOFTWARE,
     DEFAULT_USE_HTTPS,
     DEFAULT_ENDPOINT,
-    DEFAULT_ENABLE_QMODEM_SENSORS,
     DEFAULT_ENABLE_STA_SENSORS,
     DEFAULT_ENABLE_SYSTEM_SENSORS,
     DEFAULT_ENABLE_AP_SENSORS,
@@ -153,12 +151,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         await asyncio.sleep(2)
 
             return False
-
-        # Check for modem_ctrl availability and store the result
-        modem_ctrl_available = await _check_availability(
-            "Modem_ctrl", lambda: ubus.list_modem_ctrl()
-        )
-        hass.data[DOMAIN]["modem_ctrl_available"] = modem_ctrl_available
 
         # Check for nlbwmon availability/permission and store the result
         nlbwmon_available = await _check_availability(
@@ -411,12 +403,6 @@ async def _cleanup_disabled_sensor_devices(hass: HomeAssistant, entry: ConfigEnt
         entry.data.get(CONF_ENABLE_SYSTEM_SENSORS, DEFAULT_ENABLE_SYSTEM_SENSORS),
     )
 
-    # Check if QModem sensors are disabled
-    qmodem_enabled = entry.options.get(
-        CONF_ENABLE_QMODEM_SENSORS,
-        entry.data.get(CONF_ENABLE_QMODEM_SENSORS, DEFAULT_ENABLE_QMODEM_SENSORS),
-    )
-
     # Check if STA sensors are disabled
     sta_enabled = entry.options.get(
         CONF_ENABLE_STA_SENSORS,
@@ -436,9 +422,8 @@ async def _cleanup_disabled_sensor_devices(hass: HomeAssistant, entry: ConfigEnt
     )
 
     _LOGGER.debug(
-        "Sensor states - System: %s, QModem: %s, STA: %s, AP: %s, ETH: %s",
+        "Sensor states - System: %s, STA: %s, AP: %s, ETH: %s",
         system_enabled,
-        qmodem_enabled,
         sta_enabled,
         ap_enabled,
         eth_enabled,
@@ -464,25 +449,6 @@ async def _cleanup_disabled_sensor_devices(hass: HomeAssistant, entry: ConfigEnt
         else:
             _LOGGER.debug("Main router device not found for removal: %s", host)
     else:
-        # If system sensors are enabled but QModem sensors are disabled,
-        # only remove the QModem device
-        if not qmodem_enabled:
-            qmodem_identifier = (DOMAIN, f"{host}_qmodem")
-            qmodem_device = async_get_device(hass, qmodem_identifier, entry.entry_id)
-            if qmodem_device:
-                _LOGGER.info(
-                    "Removing QModem device %s (QModem sensors disabled)",
-                    f"{host}_qmodem",
-                )
-                device_registry.async_remove_device(qmodem_device.id)
-            else:
-                _LOGGER.debug("QModem device not found for removal: %s", f"{host}_qmodem")
-                # Check if device exists with different identifier pattern
-                for device in entry_devices:
-                    for identifier in device.identifiers:
-                        if identifier[0] == DOMAIN and "_qmodem" in str(identifier[1]):
-                            _LOGGER.debug("Found QModem-like device: %s", identifier)
-
         # If STA sensors are disabled, remove all STA devices (devices with via_device pointing to main router)
         if not sta_enabled:
             removed_count = 0
@@ -494,12 +460,11 @@ async def _cleanup_disabled_sensor_devices(hass: HomeAssistant, entry: ConfigEnt
                             if (
                                 identifier[0] == DOMAIN
                                 and identifier[1] != host
-                                and identifier[1] != f"{host}_qmodem"
                                 and identifier[1] != f"{host}_eth"
                                 and identifier[1] != f"{host}_mwan3"
                                 and identifier[1] != f"{host}_ap"
                             ):
-                                # This is a STA device (not the main router, QModem, AP, or network device)
+                                # This is a STA device (not the main router, AP, or network device)
                                 _LOGGER.info(
                                     "Removing STA device %s (STA sensors disabled)",
                                     identifier[1],
@@ -528,8 +493,24 @@ async def _cleanup_disabled_sensor_devices(hass: HomeAssistant, entry: ConfigEnt
             device_registry.async_remove_device(main_device.id)
             _LOGGER.debug("Removed %d %s sub-devices", removed_count, name)
 
-    # MWAN3 support was removed; clean up leftover devices and entities.
     entity_reg = er.async_get(hass)
+
+    # QModem support was removed; clean up leftover devices and entities.
+    for device in entry_devices:
+        is_qmodem_device = any(
+            identifier[0] == DOMAIN and str(identifier[1]) == f"{host}_qmodem"
+            for identifier in device.identifiers
+        )
+        if not is_qmodem_device or device_registry.async_get(device.id) is None:
+            continue
+        for entity_entry in er.async_entries_for_device(
+            entity_reg, device.id, include_disabled_entities=True
+        ):
+            entity_reg.async_remove(entity_entry.entity_id)
+        device_registry.async_remove_device(device.id)
+        _LOGGER.info("Removed legacy QModem device %s", device.identifiers)
+
+    # MWAN3 support was removed; clean up leftover devices and entities.
     for device in entry_devices:
         is_mwan3_device = any(
             identifier[0] == DOMAIN
@@ -603,9 +584,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if "device_kick_coordinators" in hass.data[DOMAIN]:
             hass.data[DOMAIN]["device_kick_coordinators"].pop(entry.entry_id, None)
 
-        # Clean up modem_ctrl availability data if no more entries
+        # Clean up availability data if no more entries
         if len([e for e in hass.config_entries.async_entries(DOMAIN) if e.entry_id != entry.entry_id]) == 0:
-            hass.data[DOMAIN].pop("modem_ctrl_available", None)
             hass.data[DOMAIN].pop("nlbwmon_available", None)
 
         # Allow re-registration of topology panel on next setup (e.g. option change)
@@ -620,7 +600,7 @@ async def async_remove_config_entry_device(_: HomeAssistant, entry: ConfigEntry,
     for identifier in device_entry.identifiers:
         unique_id = str(identifier[1])
         if str(identifier[0]) == DOMAIN and not (
-            unique_id == host or "_ap_" in unique_id or unique_id.endswith("_qmodem")
+            unique_id == host or "_ap_" in unique_id
         ):
             return True
     return False

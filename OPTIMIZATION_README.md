@@ -3,7 +3,7 @@
 ## 问题描述
 
 原始实现中存在以下问题：
-1. 每个传感器模块（system_sensor、qmodem_sensor、sta_sensor）都有独立的数据协调器
+1. 每个传感器模块（system_sensor、sta_sensor）都有独立的数据协调器
 2. 每个协调器都单独进行API调用，造成对路由器的重复请求
 3. 相同的API端点被多次调用，增加了路由器的负载压力
 
@@ -37,7 +37,6 @@
 _update_intervals = {
     "system_info": timedelta(minutes=2),     # 系统信息
     "system_board": timedelta(minutes=5),    # 硬件信息
-    "qmodem_info": timedelta(minutes=1),     # QModem信息
     "device_statistics": timedelta(seconds=30), # 设备统计
     "dhcp_leases": timedelta(seconds=30),    # DHCP租约
     "hostapd_clients": timedelta(seconds=30), # Hostapd客户端
@@ -51,7 +50,6 @@ _update_intervals = {
 
 - `shared_data_manager.py`: 核心共享数据管理器
 - `sensors/system_sensor.py`: 系统传感器（✅ 已优化）
-- `sensors/qmodem_sensor.py`: QModem传感器（✅ 已优化）
 - `sensors/sta_sensor.py`: 设备统计传感器（✅ 已优化）
 - `device_tracker.py`: 设备追踪器（⏳ 待优化）
 
@@ -100,8 +98,7 @@ system_data = await data_manager.get_data("system_info")
 # 获取多种类型数据
 combined_data = await data_manager.get_combined_data([
     "system_info", 
-    "system_board", 
-    "qmodem_info"
+    "system_board"
 ])
 ```
 
@@ -115,12 +112,11 @@ combined_data = await data_manager.get_combined_data([
 ## 后续计划
 
 1. ✅ 优化 `system_sensor.py` - 已完成
-2. ✅ 优化 `qmodem_sensor.py` - 已完成  
-3. ✅ 优化 `sta_sensor.py` - 已完成
-4. ⏳ 继续优化 `device_tracker.py`
-5. 🔄 添加更多的数据类型支持
-6. 🔄 实现更智能的缓存策略
-7. 📊 添加监控和统计功能
+2. ✅ 优化 `sta_sensor.py` - 已完成
+3. ⏳ 继续优化 `device_tracker.py`
+4. 🔄 添加更多的数据类型支持
+5. 🔄 实现更智能的缓存策略
+6. 📊 添加监控和统计功能
 
 ### 最新改进 (sta_sensor.py)
 

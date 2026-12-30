@@ -39,7 +39,7 @@ from ..shared_data_manager import SharedDataUpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-SCAN_INTERVAL = timedelta(minutes=2)  # QModem info changes more frequently
+SCAN_INTERVAL = timedelta(minutes=2)
 
 SENSOR_DESCRIPTIONS = [
     SensorEntityDescription(

@@ -28,7 +28,6 @@ from .const import (
     CONF_PORT,
     CONF_ENDPOINT,
     CONF_SYSTEM_SENSOR_TIMEOUT,
-    CONF_QMODEM_SENSOR_TIMEOUT,
     CONF_STA_SENSOR_TIMEOUT,
     CONF_AP_SENSOR_TIMEOUT,
     CONF_SERVICE_TIMEOUT,
@@ -36,7 +35,6 @@ from .const import (
     DEFAULT_USE_HTTPS,
     DEFAULT_ENDPOINT,
     DEFAULT_SYSTEM_SENSOR_TIMEOUT,
-    DEFAULT_QMODEM_SENSOR_TIMEOUT,
     DEFAULT_STA_SENSOR_TIMEOUT,
     DEFAULT_AP_SENSOR_TIMEOUT,
     DEFAULT_SERVICE_TIMEOUT,
@@ -69,10 +67,6 @@ class SharedUbusDataManager:
             CONF_SYSTEM_SENSOR_TIMEOUT,
             entry.data.get(CONF_SYSTEM_SENSOR_TIMEOUT, DEFAULT_SYSTEM_SENSOR_TIMEOUT),
         )
-        qmodem_timeout = entry.options.get(
-            CONF_QMODEM_SENSOR_TIMEOUT,
-            entry.data.get(CONF_QMODEM_SENSOR_TIMEOUT, DEFAULT_QMODEM_SENSOR_TIMEOUT),
-        )
         sta_timeout = entry.options.get(
             CONF_STA_SENSOR_TIMEOUT,
             entry.data.get(CONF_STA_SENSOR_TIMEOUT, DEFAULT_STA_SENSOR_TIMEOUT),
@@ -90,7 +84,6 @@ class SharedUbusDataManager:
             "system_info": timedelta(seconds=system_timeout),
             "system_stat": timedelta.min,  # /proc/stat changes very frequently
             "system_board": timedelta(seconds=system_timeout * 2),  # Board info changes less frequently
-            "qmodem_info": timedelta(seconds=qmodem_timeout),
             "device_statistics": timedelta(seconds=sta_timeout),
             "wired_devices": timedelta(seconds=sta_timeout),  # Wired device tracking
             "dhcp_leases": timedelta(seconds=sta_timeout),
@@ -292,25 +285,6 @@ class SharedUbusDataManager:
         except Exception as exc:
             _LOGGER.error("Error fetching system board: %s", exc)
             raise UpdateFailed(f"Error fetching system board: {exc}")
-
-    async def _fetch_qmodem_info(self) -> Dict[str, Any]:
-        """Fetch QModem information if available."""
-        client = await self._get_ubus_client("qmodem")
-        try:
-            qmodem_info = await client.get_qmodem_info()
-            _LOGGER.debug("QModem data fetched successfully")
-            return {"qmodem_info": qmodem_info}
-        except PermissionError as exc:
-            self._log_permission_error(
-                "qmodem_info",
-                exc,
-                "Check the ubus ACL for 'qmodem' permissions. "
-                "QModem sensors will be unavailable.",
-            )
-            return {"qmodem_info": self._data_cache.get("qmodem_info")}
-        except Exception as exc:
-            _LOGGER.debug("Error fetching QModem info: %s", exc)
-            return {"qmodem_info": self._data_cache.get("qmodem_info")}
 
     async def _fetch_hostapd_available(self) -> Dict[str, Any]:
         """Check if hostapd is available via ubus list."""
@@ -1361,8 +1335,6 @@ class SharedUbusDataManager:
                     data = await self._fetch_system_stat()
                 elif data_type == "system_board":
                     data = await self._fetch_system_board()
-                elif data_type == "qmodem_info":
-                    data = await self._fetch_qmodem_info()
                 elif data_type == "hostapd_available":
                     data = await self._fetch_hostapd_available()
                 elif data_type == "device_statistics":

@@ -10,13 +10,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
     DOMAIN,
-    CONF_ENABLE_QMODEM_SENSORS,
     CONF_ENABLE_STA_SENSORS,
     CONF_ENABLE_SYSTEM_SENSORS,
     CONF_ENABLE_AP_SENSORS,
     CONF_ENABLE_ETH_SENSORS,
     CONF_ENABLE_NLBWMON_SENSORS,
-    DEFAULT_ENABLE_QMODEM_SENSORS,
     DEFAULT_ENABLE_STA_SENSORS,
     DEFAULT_ENABLE_SYSTEM_SENSORS,
     DEFAULT_ENABLE_AP_SENSORS,
@@ -25,7 +23,6 @@ from .const import (
 )
 from .sensors import (
     system_sensor,
-    qmodem_sensor,
     sta_sensor,
     ap_sensor,
     eth_sensor,
@@ -41,12 +38,6 @@ SENSOR_MODULES = [
         "config_key": CONF_ENABLE_SYSTEM_SENSORS,
         "default": DEFAULT_ENABLE_SYSTEM_SENSORS,
         "name": "system_sensor",
-    },
-    {
-        "module": qmodem_sensor,
-        "config_key": CONF_ENABLE_QMODEM_SENSORS,
-        "default": DEFAULT_ENABLE_QMODEM_SENSORS,
-        "name": "qmodem_sensor",
     },
     {
         "module": sta_sensor,

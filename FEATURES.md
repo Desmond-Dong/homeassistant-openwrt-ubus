@@ -26,7 +26,6 @@
 |-----------------|-----------|--------|-------------|
 | **Device Tracking** | Device Tracker | ✅ Ready | Track wireless devices and DHCP clients |
 | **System Monitoring** | System Sensors | ✅ Ready | CPU, memory, uptime, load averages |
-| **Modem Support** | QModem Sensors | ✅ Ready | 4G/LTE modem status and signal info |
 | **Wireless Info** | Station Sensors | ✅ Ready | Wireless station signal and connection data |
 | **Access Point** | AP Sensors | ✅ Ready | AP mode and client mode information |
 | **Service Control** | Switch/Button | ✅ New | Start/stop/enable/disable system services |
@@ -75,7 +74,6 @@
 | Setting | Default | Range | Purpose |
 |---------|---------|-------|---------|
 | System Sensor Timeout | 30s | 5-300s | System info fetch timeout |
-| QModem Sensor Timeout | 30s | 5-300s | Modem data fetch timeout |
 | Service Timeout | 30s | 5-300s | Service control timeout |
 | Scan Interval | Variable | - | Platform-specific update rates |
 
@@ -89,7 +87,6 @@ SharedDataUpdateCoordinator
 └── Platform Coordinators
     ├── Device Tracker (30s)
     ├── System Sensors (60s)  
-    ├── QModem Sensors (120s)
     ├── Station Sensors (60s)
     ├── AP Sensors (60s)
     └── Service Control (30s)

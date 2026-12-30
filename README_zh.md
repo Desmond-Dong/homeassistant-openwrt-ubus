@@ -48,16 +48,9 @@ OpenWrt Ubus 集成是一个功能全面的 Home Assistant 自定义集成，它
 - **🔧 服务监控**：实时状态监控关键服务，如 dnsmasq、dropbear、firewall、network、uhttpd、wpad
 - **📈 性能跟踪**：持续监控系统健康指标和资源利用率
 
-### 5️⃣ QModem 管理
-监控由 QModem 管理的 4G/5G 蜂窝调制解调器信息：
-- **� 信号质量**：跟踪信号强度、质量指标和网络注册状态
-- **🌡️ 调制解调器健康**：监控温度、功率水平和运行状态
-- **📊 连接统计**：查看数据使用情况、连接运行时间和网络运营商信息
-- **🔗 网络详情**：显示基站信息、网络技术（4G/5G）和连接模式
-
-### 6️⃣ Via Device 实现
+### 5️⃣ Via Device 实现
 正确的设备层次结构和 via_device 关系：
-- **� 路由器级别**：主路由器设备显示所有连接的 AP 接口和 QModem 作为子设备
+- **� 路由器级别**：主路由器设备显示所有连接的 AP 接口作为子设备
 - **📡 AP 接口级别**：每个 AP 接口作为设备显示所有连接的 STA 设备
 - **📱 设备导航**：在 Home Assistant UI 中轻松导航路由器 → AP 接口 → 连接设备
 - **🔗 逻辑分组**：符合真实网络拓扑的直观设备组织
@@ -209,7 +202,6 @@ EOF
 | 📡 **无线软件** | 无线监控方法 | iwinfo | iwinfo, hostapd |
 | 🌐 **DHCP 软件** | DHCP 客户端检测 | dnsmasq | dnsmasq, odhcpd, none |
 | ⏱️ **系统超时** | 系统数据获取超时 | 30秒 | 5-300秒 |
-| 📊 **QModem 超时** | QModem 数据获取超时 | 30秒 | 5-300秒 |
 | ⚙️ **服务超时** | 服务控制超时 | 30秒 | 5-300秒 |
 | 🚫 **设备踢出按钮** | 启用设备踢出功能 | 禁用 | 启用/禁用 |
 
@@ -278,20 +270,6 @@ EOF
 - `sensor.openwrt_memory_available` - 应用程序可用内存
 - `sensor.openwrt_memory_buffers` - 缓冲区使用的内存
 - `sensor.openwrt_memory_cached` - 文件系统缓存使用的内存
-
-#### QModem LTE/4G/5G 支持
-为具有 LTE/4G/5G 功能的路由器监控蜂窝调制解调器状态。
-
-![QModem 信息](imgs/qmodem_info.png)
-*QModem 传感器显示 LTE 信号强度、连接状态和数据使用情况*
-
-**QModem 传感器包括：**
-- **信号强度与质量**：RSSI、SINR 和信号质量指标
-- **连接状态**：注册状态、连接运行时间和网络可用性
-- **数据使用统计**：传输和接收的数据量
-- **网络信息**：运营商名称、基站 ID 和技术类型（4G/5G）
-- **调制解调器健康**：温度监控和运行状态
-- **连接详情**：IP 地址分配和连接模式信息
 
 ---
 
@@ -545,8 +523,6 @@ switch:
 
 - **系统传感器超时**：等待系统数据收集的时间（5-300秒）
   - *推荐*：大多数路由器 30秒，较旧硬件 60秒
-- **QModem 超时**：LTE/4G/5G 调制解调器查询超时（5-300秒）  
-  - *推荐*：稳定连接 30秒，信号较弱区域 120秒
 - **服务超时**：服务控制操作超时（5-300秒）
   - *推荐*：本地操作 30秒，复杂服务链 60秒
 
@@ -664,7 +640,6 @@ custom_components/openwrt_ubus/
 ├── sensors/                # 各个传感器平台模块
 │   ├── __init__.py
 │   ├── system_sensor.py    # 系统信息传感器（运行时间、内存、负载）
-│   ├── qmodem_sensor.py    # QModem/LTE 传感器（信号、连接、数据）
 │   ├── sta_sensor.py       # 无线站点传感器（每设备指标）
 │   └── ap_sensor.py        # 接入点传感器（接口状态）
 └── translations/           # 多语言支持的本地化文件
@@ -786,7 +761,6 @@ custom_components/openwrt_ubus/
 ├── sensors/                # 各个传感器平台模块
 │   ├── __init__.py
 │   ├── system_sensor.py    # 系统信息传感器（运行时间、内存、负载）
-│   ├── qmodem_sensor.py    # QModem/LTE 传感器（信号、连接、数据）
 │   ├── sta_sensor.py       # 无线站点传感器（每设备指标）
 │   └── ap_sensor.py        # 接入点传感器（接口状态）
 └── translations/           # 多语言支持的本地化文件
