@@ -174,6 +174,7 @@ cat > /usr/share/rpcd/acl.d/root.json << 'EOF'
         "*": ["*"]
       },
       "file": {
+        "/sbin/ip": [ "exec" ],
         "/usr/sbin/nlbw": [ "exec" ]
       }
     }
@@ -232,6 +233,7 @@ cat > /usr/share/rpcd/acl.d/youruser.json << 'EOF'
         "rc": [ "init" ]
       },
       "file": {
+        "/sbin/ip": [ "exec" ],
         "/usr/sbin/nlbw": [ "exec" ]
       }
     }

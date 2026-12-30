@@ -104,10 +104,12 @@ class Ubus:
 
     async def _ensure_session_is_valid(self):
         """Ensure session is still valid, serialising reconnect attempts with a lock."""
-        if self.session_expire <= (time.time() - 15):
+        # Refresh slightly before the session actually expires so an in-flight
+        # call never uses a sid that rpcd has already discarded.
+        if self.session_expire <= (time.time() + 15):
             async with self._connect_lock:
                 # Double-check: another coroutine may have reconnected while we waited
-                if self.session_expire <= (time.time() - 15):
+                if self.session_expire <= (time.time() + 15):
                     await self.connect()
 
     async def api_call(
@@ -148,8 +150,13 @@ class Ubus:
 
         rpc_calls = []
         for rpc in rpcs:
-            params: list[Any] = [self.session_id or API_DEF_SESSION_ID, rpc.subsystem]
-            if rpc.rpc_method == API_RPC_CALL:
+            if rpc.rpc_method == API_RPC_LIST:
+                # uhttpd's list request takes an array of object paths (or
+                # no params for "list all").  Do not send the session id as a
+                # path: it is not an ubus object and only works by accident.
+                params: list[Any] = [rpc.subsystem] if rpc.subsystem else []
+            else:
+                params = [self.session_id or API_DEF_SESSION_ID, rpc.subsystem]
                 if rpc.method:
                     params.append(rpc.method)
 
@@ -195,6 +202,9 @@ class Ubus:
                 raise ConnectionError(f"Unexpected error when calling API: {e!r}")
 
         if response.status != HTTP_STATUS_OK:
+            _LOGGER.warning(
+                "Unexpected HTTP status from ubus API: %s", response.status
+            )
             return None
 
         responses = await response.json()
@@ -206,18 +216,51 @@ class Ubus:
                 redact_sensitive_data(responses),
             )
 
-        # For batch calls, the response is an array of responses
+        # For batch calls, the response is an array of responses.  Match
+        # responses back to requests by id when available (falling back to
+        # request order for requests without an id) instead of trusting the
+        # response array to have exactly the same order as the request.
         if isinstance(responses, list):
             results: list[tuple[str, dict | list | None | Exception]] = []
-            for i, response in enumerate(responses):
-                result_id = response.get("id", "")
+            request_indices_by_id: dict[Any, list[int]] = {}
+            for idx, rpc in enumerate(rpcs):
+                if rpc.id is not None:
+                    request_indices_by_id.setdefault(rpc.id, []).append(idx)
+
+            used_indices: set[int] = set()
+            next_sequential = 0
+            for response in responses:
+                if not isinstance(response, dict):
+                    _LOGGER.debug("Ignoring non-object response entry: %s", response)
+                    continue
+
+                response_id = response.get("id")
+                request_index = None
+                if response_id is not None and response_id in request_indices_by_id:
+                    for candidate in request_indices_by_id[response_id]:
+                        if candidate not in used_indices:
+                            request_index = candidate
+                            break
+                if request_index is None:
+                    while next_sequential < len(rpcs) and next_sequential in used_indices:
+                        next_sequential += 1
+                    if next_sequential < len(rpcs):
+                        request_index = next_sequential
+                        next_sequential += 1
+                if request_index is None:
+                    _LOGGER.debug("Ignoring unexpected extra response entry: %s", response)
+                    continue
+
+                used_indices.add(request_index)
+                rpc = rpcs[request_index]
+                result_id = rpc.id if rpc.id is not None else (response_id if response_id is not None else "")
 
                 def _append_result(_result: dict | list | None | Exception):
                     results.append((result_id, _result))
 
                 if API_ERROR in response:
-                    subsystem = rpcs[i].subsystem
-                    method = rpcs[i].method
+                    subsystem = rpc.subsystem
+                    method = rpc.method
                     error_message = response[API_ERROR].get(API_MESSAGE, "Unknown error")
                     error_code = response[API_ERROR].get("code", -1)
 
@@ -262,9 +305,12 @@ class Ubus:
                             )
                         )
                 else:
-                    result = response[API_RESULT]
-                    if rpcs[i].rpc_method == API_RPC_CALL:
+                    result = response.get(API_RESULT)
+                    if rpc.rpc_method == API_RPC_CALL:
                         if isinstance(result, list):
+                            if not result:
+                                _append_result(None)
+                                continue
                             error_code = result[0]
                             error_msg = _get_error_message(error_code)
                             if len(result) == 2:
@@ -274,7 +320,7 @@ class Ubus:
                                     _append_result(
                                         PermissionError(
                                             f"Permission denied for ubus call "
-                                            f"{rpcs[i].subsystem}.{rpcs[i].method} ({error_msg})"
+                                            f"{rpc.subsystem}.{rpc.method} ({error_msg})"
                                         )
                                     )
                                 else:
@@ -290,7 +336,7 @@ class Ubus:
                                     _append_result(
                                         PermissionError(
                                             f"Permission denied for ubus call "
-                                            f"{rpcs[i].subsystem}.{rpcs[i].method} ({error_msg})"
+                                            f"{rpc.subsystem}.{rpc.method} ({error_msg})"
                                         )
                                     )
                                 else:
@@ -301,12 +347,23 @@ class Ubus:
                                     )
                             else:
                                 _append_result(ConnectionError(f"Unexpected API call result format: {result}"))
+                        elif isinstance(result, dict) or result is None:
+                            # Non-legacy uhttpd endpoints return the ubus
+                            # result table directly instead of [code, data].
+                            _append_result(result)
                         else:
                             _append_result(ConnectionError(f"Unexpected API call result format: {result}"))
                     else:
                         _append_result(result)
-            if results[-1][0] == "refresh_expiration":
-                session_response = results.pop()[1]
+
+            # The session refresh call is identified by its id, not by its
+            # position in the response array.
+            refresh_index = next(
+                (i for i, (result_id, _) in enumerate(results) if result_id == "refresh_expiration"),
+                None,
+            )
+            if refresh_index is not None:
+                session_response = results.pop(refresh_index)[1]
                 if isinstance(session_response, Exception):
                     try:
                         raise session_response
@@ -315,7 +372,12 @@ class Ubus:
                 elif isinstance(session_response, list):
                     raise ConnectionError(f"Unexpected session API response format: {session_response}")
                 elif isinstance(session_response, dict):
-                    self.session_expire = time.time() + session_response.get("expires", 0)
+                    try:
+                        expires = int(session_response.get("expires", 0) or 0)
+                    except (TypeError, ValueError):
+                        expires = 0
+                    if expires > 0:
+                        self.session_expire = time.time() + expires
 
             return results
         else:
@@ -347,7 +409,7 @@ class Ubus:
                 ),
             ]
         )
-        if results is None:
+        if not results:
             return None
 
         _, response = results[0]

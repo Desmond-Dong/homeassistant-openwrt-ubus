@@ -63,7 +63,7 @@ def _convert_quality_percentage(ap_data: dict, keys: list[tuple]) -> float | Non
     for key_tuple in keys:
         quality = ap_data.get(key_tuple[0])
         quality_max = ap_data.get(key_tuple[1], 100)
-        if quality:
+        if quality is not None and quality_max:
             return round((quality / quality_max) * 100, 1)
     return None
 

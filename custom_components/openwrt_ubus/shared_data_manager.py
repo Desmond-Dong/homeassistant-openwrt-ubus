@@ -109,6 +109,7 @@ class SharedUbusDataManager:
 
         # Initialize ubus clients
         self._ubus_clients: Dict[str, ExtendedUbus] = {}
+        self._ubus_client_lock = asyncio.Lock()
         self._session = None
 
     @property
@@ -118,7 +119,14 @@ class SharedUbusDataManager:
 
     async def _get_ubus_client(self, client_type: str = "default") -> ExtendedUbus:
         """Get or create ubus client instance."""
-        if client_type not in self._ubus_clients:
+        if client_type in self._ubus_clients:
+            return self._ubus_clients[client_type]
+
+        async with self._ubus_client_lock:
+            # Double-check after waiting for the lock.
+            if client_type in self._ubus_clients:
+                return self._ubus_clients[client_type]
+
             if self._session is None:
                 self._session = async_get_clientsession(
                     self.hass,
@@ -181,10 +189,26 @@ class SharedUbusDataManager:
                 _LOGGER.debug("Error logging out ubus client: %s", exc)
 
     async def _get_interface_to_ssid_mapping(self):
-        """Get mapping of interface names to SSIDs."""
-        if not self._interface_to_ssid:
-            client = await self._get_ubus_client()
-            self._interface_to_ssid = await client.get_interface_to_ssid_mapping()
+        """Get mapping of interface names to SSIDs.
+
+        ExtendedUbus keeps a TTL cache, so delegate to it instead of caching
+        forever here.  Keep the last good mapping if a refresh fails or is
+        denied by the ACL; SSID labels are optional and must not break
+        wireless station tracking.
+        """
+        client = await self._get_ubus_client()
+        try:
+            mapping = await client.get_interface_to_ssid_mapping()
+        except PermissionError as exc:
+            self._log_permission_error(
+                "ssid_mapping",
+                exc,
+                "Check the ubus ACL for 'network.wireless' status and "
+                "'iwinfo' permissions.",
+            )
+            return self._interface_to_ssid
+        if mapping:
+            self._interface_to_ssid = mapping
         return self._interface_to_ssid
 
     async def _should_update(self, data_type: str) -> bool:
@@ -229,7 +253,7 @@ class SharedUbusDataManager:
                 "Check the ubus ACL for 'system' permissions. "
                 "System sensors will be unavailable.",
             )
-            return {"system_info": {}}
+            return {"system_info": self._data_cache.get("system_info", {})}
         except Exception as exc:
             _LOGGER.error("Error fetching system info: %s", exc)
             raise UpdateFailed(f"Error fetching system info: {exc}")
@@ -246,7 +270,7 @@ class SharedUbusDataManager:
                 exc,
                 "Check the ubus ACL for 'file' read permissions on /proc/stat.",
             )
-            return {"system_stat": {}}
+            return {"system_stat": self._data_cache.get("system_stat", {})}
         except Exception as exc:
             _LOGGER.error("Error fetching /proc/stat: %s", exc)
             return {"system_stat": {}}
@@ -264,7 +288,7 @@ class SharedUbusDataManager:
                 "Check the ubus ACL for 'system' permissions. "
                 "Board information will be unavailable.",
             )
-            return {"system_board": {}}
+            return {"system_board": self._data_cache.get("system_board", {})}
         except Exception as exc:
             _LOGGER.error("Error fetching system board: %s", exc)
             raise UpdateFailed(f"Error fetching system board: {exc}")
@@ -276,9 +300,17 @@ class SharedUbusDataManager:
             qmodem_info = await client.get_qmodem_info()
             _LOGGER.debug("QModem data fetched successfully")
             return {"qmodem_info": qmodem_info}
+        except PermissionError as exc:
+            self._log_permission_error(
+                "qmodem_info",
+                exc,
+                "Check the ubus ACL for 'qmodem' permissions. "
+                "QModem sensors will be unavailable.",
+            )
+            return {"qmodem_info": self._data_cache.get("qmodem_info")}
         except Exception as exc:
             _LOGGER.debug("Error fetching QModem info: %s", exc)
-            return {"qmodem_info": None}
+            return {"qmodem_info": self._data_cache.get("qmodem_info")}
 
     async def _fetch_hostapd_available(self) -> Dict[str, Any]:
         """Check if hostapd is available via ubus list."""
@@ -287,9 +319,16 @@ class SharedUbusDataManager:
             hostapd_available = await client.check_hostapd_available()
             _LOGGER.debug("Hostapd availability check: %s", hostapd_available)
             return {"hostapd_available": hostapd_available}
+        except PermissionError as exc:
+            self._log_permission_error(
+                "hostapd_available",
+                exc,
+                "Check the ubus ACL for 'hostapd.*' and ubus list permissions.",
+            )
+            return {"hostapd_available": self._data_cache.get("hostapd_available", False)}
         except Exception as exc:
             _LOGGER.debug("Error checking hostapd availability: %s", exc)
-            return {"hostapd_available": False}
+            return {"hostapd_available": self._data_cache.get("hostapd_available", False)}
 
     async def _fetch_ap_info(self) -> Dict[str, Any]:
         """Fetch access point information."""
@@ -304,9 +343,16 @@ class SharedUbusDataManager:
 
             _LOGGER.debug("AP info data fetched successfully: %d devices", len(ap_info_data))
             return {"ap_info": ap_info_data}
+        except PermissionError as exc:
+            self._log_permission_error(
+                "ap_info",
+                exc,
+                "Check the ubus ACL for 'iwinfo' permissions.",
+            )
+            return {"ap_info": self._data_cache.get("ap_info", {})}
         except Exception as exc:
             _LOGGER.debug("Error fetching AP info: %s", exc)
-            return {"ap_info": {}}
+            return {"ap_info": self._data_cache.get("ap_info", {})}
 
     async def _fetch_service_status(self) -> dict:
         """Fetch service status using batch API."""
@@ -317,8 +363,8 @@ class SharedUbusDataManager:
             services_data = await ubus.list_services(include_status=True)
 
             if not services_data:
-                _LOGGER.warning("Failed to fetch service status data")
-                return {}
+                _LOGGER.debug("Failed to fetch service status data")
+                return self._data_cache.get("service_status", {})
 
             _LOGGER.debug("Fetched service status for %d services", len(services_data))
 
@@ -329,6 +375,13 @@ class SharedUbusDataManager:
 
             return services_data
 
+        except PermissionError as exc:
+            self._log_permission_error(
+                "service_status",
+                exc,
+                "Check the ubus ACL for 'rc' and 'service' permissions.",
+            )
+            return self._data_cache.get("service_status", {})
         except Exception as exc:
             _LOGGER.error("Error fetching service status: %s", exc)
             raise UpdateFailed(f"Error communicating with OpenWrt: {exc}") from exc
@@ -359,6 +412,15 @@ class SharedUbusDataManager:
             stats = result.get("device_statistics", {})
             self._known_wifi_macs.update(m.upper() for m in stats)
             return result
+        except PermissionError as exc:
+            self._log_permission_error(
+                "device_statistics",
+                exc,
+                "Check the ubus ACL for wireless station permissions "
+                "(iwinfo or hostapd.*).",
+            )
+            cached = self._data_cache.get("device_statistics", {})
+            return {"device_statistics": cached, "ap_interface_mapping": {}}
         except Exception as exc:
             _LOGGER.error("Error fetching device statistics: %s", exc)
             raise UpdateFailed(f"Error fetching device statistics: {exc}")
@@ -386,7 +448,9 @@ class SharedUbusDataManager:
                     continue
 
                 ssid = interface_to_ssid.get(ap_device, ap_device)
-                ap_interface_mapping[ssid] = ap_device
+                # Key by physical interface so two APs with the same SSID do
+                # not overwrite each other.
+                ap_interface_mapping[ap_device] = ssid
 
                 sta_devices = sta_data_batch[ap_device].get("devices", [])
                 sta_stats = sta_data_batch[ap_device].get("statistics", {})
@@ -440,6 +504,13 @@ class SharedUbusDataManager:
                 "device_statistics": device_statistics,
                 "ap_interface_mapping": ap_interface_mapping,
             }
+        except PermissionError as exc:
+            self._log_permission_error(
+                "device_statistics",
+                exc,
+                "Check the ubus ACL for 'hostapd.*' permissions.",
+            )
+            raise
         except Exception as exc:
             _LOGGER.error("Error fetching hostapd data: %s", exc)
             raise UpdateFailed(f"Error fetching hostapd data: {exc}")
@@ -470,7 +541,9 @@ class SharedUbusDataManager:
 
                 # Store the physical interface name for this AP
                 ssid = interface_to_ssid.get(ap_device, ap_device)
-                ap_interface_mapping[ssid] = ap_device
+                # Key by physical interface so two APs with the same SSID do
+                # not overwrite each other.
+                ap_interface_mapping[ap_device] = ssid
 
                 device_data = sta_data_batch[ap_device]
                 sta_devices = device_data.get("devices", [])
@@ -526,6 +599,13 @@ class SharedUbusDataManager:
                 "device_statistics": device_statistics,
                 "ap_interface_mapping": ap_interface_mapping,
             }
+        except PermissionError as exc:
+            self._log_permission_error(
+                "device_statistics",
+                exc,
+                "Check the ubus ACL for 'iwinfo' permissions.",
+            )
+            raise
         except AttributeError as exc:
             # Handle specific case where result format is unexpected
             _LOGGER.error("Error fetching iwinfo data - unexpected data format: %s", exc)
@@ -548,6 +628,12 @@ class SharedUbusDataManager:
                 ethers_mapping = await client.get_ethers_mapping()
                 mac2name.update(ethers_mapping)
                 _LOGGER.debug("Loaded %d entries from /etc/ethers", len(ethers_mapping))
+        except PermissionError as exc:
+            self._log_permission_error(
+                "ethers",
+                exc,
+                "Check the ubus ACL for 'file' read permission on /etc/ethers.",
+            )
         except Exception as exc:
             _LOGGER.debug("Could not read /etc/ethers: %s", exc)
 
@@ -584,6 +670,12 @@ class SharedUbusDataManager:
                                     entry["ipv6"] = ip
                                 mac2name[mac_upper] = entry
                 _LOGGER.debug("Loaded static DHCP host bindings: %d entries", len(host_result["values"]))
+        except PermissionError as exc:
+            self._log_permission_error(
+                "uci_dhcp_host",
+                exc,
+                "Check the ubus ACL for 'uci' get permissions on dhcp.",
+            )
         except Exception as exc:
             _LOGGER.debug("Could not read UCI dhcp host bindings: %s", exc)
 
@@ -600,12 +692,15 @@ class SharedUbusDataManager:
                     lease_result = await client.file_read(leasefile)
                     if lease_result and "data" in lease_result:
                         for line in lease_result["data"].splitlines():
-                            hosts = line.split(" ")
+                            hosts = line.split()
                             if len(hosts) >= 4:
                                 mac_upper = hosts[1].upper()
+                                hostname = hosts[3]
+                                if hostname == "*":
+                                    hostname = ""
                                 if mac_upper not in mac2name:
                                     mac2name[mac_upper] = {
-                                        "hostname": hosts[3],
+                                        "hostname": hostname,
                                         "ip": hosts[2],
                                     }
 
@@ -619,15 +714,25 @@ class SharedUbusDataManager:
                             if mac and len(mac) == 12:
                                 mac = ":".join(mac[i:i + 2] for i in range(0, len(mac), 2))
                                 mac_upper = mac.upper()
+                                hostname = lease.get("hostname", "")
+                                if hostname == "*":
+                                    hostname = ""
                                 if mac_upper not in mac2name:
                                     mac2name[mac_upper] = {
-                                        "hostname": lease.get("hostname", ""),
+                                        "hostname": hostname,
                                         "ip": lease.get("ip", ""),
                                     }
 
-            # Get IPv6 leases from odhcpd (works for both dnsmasq and odhcpd modes)
-            await self._fetch_ipv6_leases(client, mac2name)
-
+        except PermissionError as exc:
+            self._log_permission_error(
+                "dhcp_leases",
+                exc,
+                "Check the ubus ACL for 'file' read permission on the DHCP "
+                "lease file (default /tmp/dhcp.leases).",
+            )
+            # Keep the last known names rather than dropping them all.
+            for mac, entry in self._dhcp_name_mapping.items():
+                mac2name.setdefault(mac, entry)
         except Exception as exc:
             err_str = str(exc)
             if "Not Found" in err_str or "Method not found" in err_str:
@@ -637,6 +742,9 @@ class SharedUbusDataManager:
                 )
             else:
                 _LOGGER.debug("Failed to get DHCP MAC to name mapping: %s", exc)
+
+        # Get IPv6 leases from odhcpd (works for both dnsmasq and odhcpd modes)
+        await self._fetch_ipv6_leases(client, mac2name)
 
         return mac2name
 
@@ -669,16 +777,26 @@ class SharedUbusDataManager:
             if not v6_result or "device" not in v6_result:
                 return
             count = 0
-            for device in v6_result["device"].values():
-                for lease in device.get("leases", []):
+            for device in (v6_result.get("device") or {}).values():
+                if not isinstance(device, dict):
+                    continue
+                for lease in device.get("leases") or []:
+                    if not isinstance(lease, dict):
+                        continue
                     duid = lease.get("duid", "")
                     mac = self._extract_mac_from_duid(duid)
                     if not mac:
                         continue
                     hostname = lease.get("hostname", "")
+                    if hostname == "*":
+                        hostname = ""
                     # Extract first IPv6 address
-                    ipv6_addrs = lease.get("ipv6-addr", [])
-                    ipv6 = ipv6_addrs[0]["address"] if ipv6_addrs else ""
+                    ipv6_addrs = lease.get("ipv6-addr") or []
+                    ipv6 = ""
+                    if isinstance(ipv6_addrs, list) and ipv6_addrs:
+                        first_addr = ipv6_addrs[0]
+                        if isinstance(first_addr, dict):
+                            ipv6 = first_addr.get("address", "")
 
                     if mac not in mac2name:
                         mac2name[mac] = {"hostname": hostname, "ip": ""}
@@ -687,6 +805,15 @@ class SharedUbusDataManager:
                     count += 1
             if count:
                 _LOGGER.debug("Loaded %d IPv6 leases (with MAC from DUID)", count)
+        except PermissionError as exc:
+            self._log_permission_error(
+                "dhcp_ipv6_leases",
+                exc,
+                "Check the ubus ACL for 'dhcp' ipv6leases permissions.",
+            )
+            # Keep the last known names rather than dropping them all.
+            for mac, entry in self._dhcp_name_mapping.items():
+                mac2name.setdefault(mac, entry)
         except Exception as exc:
             _LOGGER.debug("Could not read IPv6 leases: %s", exc)
 
@@ -696,6 +823,14 @@ class SharedUbusDataManager:
         try:
             conntrack_count = await client.get_conntrack_count()
             return {"conntrack_count": conntrack_count}
+        except PermissionError as exc:
+            self._log_permission_error(
+                "conntrack_count",
+                exc,
+                "Check the ubus ACL for 'file' read permission on "
+                "/proc/sys/net/netfilter/nf_conntrack_count.",
+            )
+            return {"conntrack_count": self._data_cache.get("conntrack_count")}
         except Exception as exc:
             _LOGGER.error("Error fetching connection tracking count: %s", exc)
             raise UpdateFailed(f"Error fetching connection tracking count: {exc}")
@@ -706,6 +841,14 @@ class SharedUbusDataManager:
         try:
             temperatures = await client.get_system_temperatures()
             return {"system_temperatures": temperatures}
+        except PermissionError as exc:
+            self._log_permission_error(
+                "system_temperatures",
+                exc,
+                "Check the ubus ACL for 'file' read/list permissions on "
+                "/sys/class/hwmon and /sys/class/thermal.",
+            )
+            return {"system_temperatures": self._data_cache.get("system_temperatures", {})}
         except Exception as exc:
             _LOGGER.error("Error fetching system temperatures: %s", exc)
             raise UpdateFailed(f"Error fetching system temperatures: {exc}")
@@ -713,9 +856,19 @@ class SharedUbusDataManager:
     async def _fetch_dhcp_clients_count(self) -> Dict[str, Any]:
         """Fetch DHCP clients count."""
         client = await self._get_ubus_client()
+        dhcp_software = self.entry.data.get(CONF_DHCP_SOFTWARE, DEFAULT_DHCP_SOFTWARE)
         try:
-            clients_count = await client.get_dhcp_clients_count()
+            clients_count = await client.get_dhcp_clients_count(dhcp_software)
             return {"dhcp_clients_count": clients_count}
+        except PermissionError as exc:
+            self._log_permission_error(
+                "dhcp_clients_count",
+                exc,
+                "Check the ubus ACL for 'dhcp' and 'file' read permissions "
+                "on the DHCP lease file.",
+            )
+            cached = self._data_cache.get("dhcp_clients_count")
+            return {"dhcp_clients_count": cached if cached is not None else 0}
         except Exception as exc:
             _LOGGER.error("Error fetching DHCP clients count: %s", exc)
             raise UpdateFailed(f"Error fetching DHCP clients count: {exc}")
@@ -730,18 +883,14 @@ class SharedUbusDataManager:
             _LOGGER.debug("Raw network devices response: %s", result)
 
             # Handle different response formats
-            if isinstance(result, dict) and "values" in result:
-                # Some OpenWrt versions return data in "values" field
-                network_devices = result["values"]
-
-            # Handle empty response due to permission issues
             if not result:
-                _LOGGER.warning(
-                    "No network devices data received. Please check OpenWrt permissions for 'network.device' API"
-                )
-                return {"network_devices": {}}
+                _LOGGER.debug("No network devices data received")
+                return {"network_devices": self._data_cache.get("network_devices", {})}
+            elif isinstance(result, dict) and "values" in result:
+                # Some OpenWrt versions wrap data in a "values" field
+                network_devices = result["values"]
             elif isinstance(result, dict):
-                # Standard response format
+                # Standard netifd response: flat dict keyed by interface name
                 network_devices = result
             else:
                 # Unexpected format
@@ -749,12 +898,19 @@ class SharedUbusDataManager:
                 network_devices = {}
 
             # Validate the response contains expected data
-            if not network_devices or not isinstance(network_devices, dict):
+            if not isinstance(network_devices, dict):
                 _LOGGER.error("Invalid network devices data: %s", network_devices)
-                return {"network_devices": {}}
+                return {"network_devices": self._data_cache.get("network_devices", {})}
 
             return {"network_devices": network_devices}
 
+        except PermissionError as exc:
+            self._log_permission_error(
+                "network_devices",
+                exc,
+                "Check the ubus ACL for 'network.device' status permissions.",
+            )
+            return {"network_devices": self._data_cache.get("network_devices", {})}
         except Exception as exc:
             _LOGGER.error("Error fetching network devices: %s", exc, exc_info=True)
             raise UpdateFailed(f"Error fetching network devices: {exc}")
@@ -797,15 +953,20 @@ class SharedUbusDataManager:
             # Get neighbor tables
             neighbors = await client.get_ip_neighbors()
 
-            # Check for permission error
-            if isinstance(neighbors, dict) and neighbors.get("error") == "permission_denied":
-                _LOGGER.warning(
-                    "Wired device tracking requires ubus file.exec permission. "
-                    "Please configure OpenWrt ubus ACL to grant 'file' read access. "
-                    "See: https://openwrt.org/docs/techref/ubus#acls "
-                    "Wired device tracking will be disabled until permissions are granted."
+            if not isinstance(neighbors, dict):
+                _LOGGER.debug("Unexpected IP neighbor result: %s", type(neighbors))
+                return {"wired_devices": self._data_cache.get("wired_devices", {})}
+
+            permission_error = neighbors.get("permission_error")
+            if permission_error is not None:
+                self._log_permission_error(
+                    "wired_devices",
+                    permission_error,
+                    "Check the ubus ACL for 'file' exec permission on /sbin/ip "
+                    "(both -4 and -6 neigh show).",
                 )
-                return {"wired_devices": {}}
+            if neighbors.get("error") == "permission_denied":
+                return {"wired_devices": self._data_cache.get("wired_devices", {})}
 
             # Get configuration
             name_priority = self.entry.options.get(
@@ -848,7 +1009,10 @@ class SharedUbusDataManager:
             except Exception as exc:
                 _LOGGER.debug("Could not get WiFi device list for filtering: %s", exc)
 
-            # Merge IPv4 and IPv6 neighbors by MAC address
+            # Merge IPv4 and IPv6 neighbors by MAC address.  STALE/DELAY/
+            # PROBE/NOARP still mean a valid neighbor entry; only FAILED (and
+            # incomplete entries, which have no MAC anyway) are offline.
+            online_states = {"REACHABLE", "PERMANENT", "STALE", "DELAY", "PROBE", "NOARP"}
             wired_devices = {}
 
             for ip_version in ["ipv4", "ipv6"]:
@@ -876,9 +1040,10 @@ class SharedUbusDataManager:
                         _LOGGER.debug("Device %s does not match whitelist, skipping", mac)
                         continue
 
+                    is_reachable = neighbor.get("state") in online_states
+
                     # Merge or create device entry
                     if mac not in wired_devices:
-                        is_reachable = neighbor.get("state") in ("REACHABLE", "PERMANENT")
                         wired_devices[mac] = {
                             "mac": mac,
                             "ipv4": None,
@@ -894,8 +1059,8 @@ class SharedUbusDataManager:
                     else:
                         wired_devices[mac]["ipv6"] = neighbor.get("ip")
 
-                    # Update state if more recent
-                    if neighbor.get("state") in ["REACHABLE", "PERMANENT"]:
+                    # Prefer an online state if multiple entries exist
+                    if is_reachable:
                         wired_devices[mac]["state"] = neighbor.get("state")
                         wired_devices[mac]["connected"] = True
 
@@ -929,9 +1094,19 @@ class SharedUbusDataManager:
             _LOGGER.debug("Found %d wired devices after filtering", len(wired_devices))
             return {"wired_devices": wired_devices}
 
+        except PermissionError as exc:
+            self._log_permission_error(
+                "wired_devices",
+                exc,
+                "Check the ubus ACL for 'file' exec permission on /sbin/ip.",
+            )
+            return {"wired_devices": self._data_cache.get("wired_devices", {})}
         except Exception as exc:
             _LOGGER.error("Error fetching wired devices: %s", exc, exc_info=True)
-            return {"wired_devices": {}}
+            cached = self._data_cache.get("wired_devices")
+            if cached is not None:
+                return {"wired_devices": cached}
+            raise UpdateFailed(f"Error fetching wired devices: {exc}") from exc
 
     async def _fetch_nlbwmon_top_hosts(self) -> Dict[str, Any]:
         """Fetch top hosts by bandwidth usage using nlbwmon."""
@@ -948,8 +1123,19 @@ class SharedUbusDataManager:
                 ["-c", "json", "-g", "ip,mac", "-o", "-rx_bytes,-tx_bytes"],
             )
 
+            if isinstance(result, dict):
+                exit_code = result.get("code", 0)
+                if exit_code not in (0, None):
+                    _LOGGER.debug(
+                        "nlbw exited with code %s: %s",
+                        exit_code,
+                        result.get("stderr", ""),
+                    )
             stdout = result.get("stdout", "") if isinstance(result, dict) else ""
             if not stdout:
+                cached = self._data_cache.get("nlbwmon_top_hosts")
+                if cached is not None:
+                    return {"nlbwmon_top_hosts": cached}
                 return {
                     "nlbwmon_top_hosts": {
                         "top_hosts": [],
@@ -1042,23 +1228,29 @@ class SharedUbusDataManager:
                 }
             }
 
+        except PermissionError as exc:
+            self._log_permission_error(
+                "nlbwmon_top_hosts",
+                exc,
+                "Grant 'file' exec permission for '/usr/sbin/nlbw' in the "
+                "OpenWrt rpcd ACL to enable top-host usage data.",
+            )
+            return {"nlbwmon_top_hosts": self._cached_nlbwmon()}
         except Exception as exc:
-            if "Permission Denied" in str(exc) or "Access denied" in str(exc):
-                _LOGGER.warning(
-                    "nlbwmon data requires ubus file.exec permission for '/usr/sbin/nlbw'. "
-                    "Grant that command in the OpenWrt rpcd ACL to enable top-host usage data."
-                )
-            else:
-                _LOGGER.error("Error fetching nlbwmon top hosts: %s", exc)
+            _LOGGER.error("Error fetching nlbwmon top hosts: %s", exc)
+            return {"nlbwmon_top_hosts": self._cached_nlbwmon()}
 
-            return {
-                "nlbwmon_top_hosts": {
-                    "top_hosts": [],
-                    "host_count": 0,
-                    "total_rx_bytes": 0,
-                    "total_tx_bytes": 0,
-                }
-            }
+    def _cached_nlbwmon(self) -> Dict[str, Any]:
+        """Return cached nlbwmon data or an empty payload."""
+        cached = self._data_cache.get("nlbwmon_top_hosts")
+        if cached is not None:
+            return cached
+        return {
+            "top_hosts": [],
+            "host_count": 0,
+            "total_rx_bytes": 0,
+            "total_tx_bytes": 0,
+        }
 
     def _matches_interface(self, neighbor: dict, interface_filter: list) -> bool:
         """Check if a neighbor's interface matches any interface filter entry.
@@ -1122,6 +1314,11 @@ class SharedUbusDataManager:
             "system_board": system_client.system_board,
             "system_stat": system_client.system_stat,
         }
+        permission_hints = {
+            "system_info": "Check the ubus ACL for 'system' info permissions.",
+            "system_board": "Check the ubus ACL for 'system' board permissions.",
+            "system_stat": "Check the ubus ACL for 'file' read permission on /proc/stat.",
+        }
 
         for data_type, fetch in fetchers.items():
             if data_type in system_types:
@@ -1133,7 +1330,9 @@ class SharedUbusDataManager:
                         except PermissionError as exc:
                             # ACL denial: keep previous data instead of failing
                             # the whole batch, and log without repeating.
-                            self._log_permission_error(data_type, exc)
+                            self._log_permission_error(
+                                data_type, exc, permission_hints.get(data_type)
+                            )
             # Use safe get to avoid KeyError if cache not yet populated
             combined_data[data_type] = self._data_cache.get(data_type, {})
 

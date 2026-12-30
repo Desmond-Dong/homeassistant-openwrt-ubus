@@ -1,6 +1,7 @@
 """Extended Ubus client with specific OpenWrt functionality."""
 
 import logging
+import time
 
 from .Ubus import Ubus
 from .Ubus.interface import PreparedCall
@@ -40,6 +41,10 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# Interface -> SSID mappings rarely change; refresh them periodically so
+# renamed interfaces or changed SSIDs are picked up without an HA restart.
+_SSID_MAPPING_CACHE_TTL = 300
+
 
 class ExtendedUbus(Ubus):
     """Extended Ubus client with specific OpenWrt functionality."""
@@ -47,13 +52,14 @@ class ExtendedUbus(Ubus):
     def __init__(self, url, hostname, username, password, session, timeout, verify):
         super().__init__(url, hostname, username, password, session, timeout, verify)
         self._interface_to_ssid_cache = {}  # Cache for interface->SSID mapping
+        self._interface_to_ssid_cache_time = 0.0
 
     async def get_interface_to_ssid_mapping(self):
         """Get mapping of physical interface names to SSIDs.
 
         Tries network.wireless status first (netifd runtime data).
-        Falls back to querying iwinfo info per AP device when netifd
-        fails — this is reliable because iwinfo is the same source used
+        Falls back to querying iwinfo info for all AP devices when netifd
+        fails - this is reliable because iwinfo is the same source used
         to populate the AP sensor entities.
 
         Keys are stored in both bare form ("phy0-ap0") and with the
@@ -61,10 +67,14 @@ class ExtendedUbus(Ubus):
         iwinfo and hostapd wireless_software modes.
         """
         # Check cache first
-        if self._interface_to_ssid_cache:
+        if self._interface_to_ssid_cache and (
+            time.time() - self._interface_to_ssid_cache_time < _SSID_MAPPING_CACHE_TTL
+        ):
             return self._interface_to_ssid_cache
 
         mapping = {}
+        primary_permission_error = None
+        fallback_permission_error = None
 
         # --- Primary: netifd runtime status ---
         try:
@@ -79,41 +89,48 @@ class ExtendedUbus(Ubus):
                                 mapping[ifname] = ssid
                                 mapping[f"hostapd.{ifname}"] = ssid
                                 _LOGGER.debug("Mapped interface %s to SSID %s", ifname, ssid)
+        except PermissionError as exc:
+            primary_permission_error = exc
+            _LOGGER.debug("network.wireless status permission denied: %s", exc)
         except Exception as primary_exc:
             _LOGGER.debug(
                 "network.wireless status unavailable (%s), trying iwinfo fallback", primary_exc
             )
 
-        # --- Fallback: iwinfo info per AP device ---
+        # --- Fallback: iwinfo info for all AP devices (batched) ---
         if not mapping:
             try:
                 ap_result = await self.api_call(API_RPC_CALL, API_SUBSYS_IWINFO, API_METHOD_GET_AP)
-                ap_devices = list(ap_result.get("devices", [])) if isinstance(ap_result, dict) else []
-                for ifname in ap_devices:
-                    try:
-                        info = await self.api_call(
-                            API_RPC_CALL, API_SUBSYS_IWINFO, API_METHOD_INFO, {"device": ifname}
+                ap_devices = self.parse_ap_devices(ap_result)
+                ap_info_data = await self.get_all_ap_info_batch(ap_devices)
+                for ifname, info in ap_info_data.items():
+                    ssid = info.get("ssid") if isinstance(info, dict) else None
+                    if ssid:
+                        mapping[ifname] = ssid
+                        mapping[f"hostapd.{ifname}"] = ssid
+                        _LOGGER.debug(
+                            "iwinfo fallback: mapped interface %s to SSID %s", ifname, ssid
                         )
-                        ssid = info.get("ssid") if isinstance(info, dict) else None
-                        if ssid:
-                            mapping[ifname] = ssid
-                            mapping[f"hostapd.{ifname}"] = ssid
-                            _LOGGER.debug(
-                                "iwinfo fallback: mapped interface %s to SSID %s", ifname, ssid
-                            )
-                    except Exception:
-                        pass
+            except PermissionError as exc:
+                fallback_permission_error = exc
+                _LOGGER.debug("iwinfo SSID fallback permission denied: %s", exc)
             except Exception as iwinfo_exc:
                 _LOGGER.debug("iwinfo SSID fallback also unavailable: %s", iwinfo_exc)
 
         if mapping:
             self._interface_to_ssid_cache = mapping
-        else:
-            _LOGGER.debug(
-                "Could not resolve interface-to-SSID mapping via netifd or iwinfo; "
-                "AP entities will use raw interface names as SSID labels"
-            )
+            self._interface_to_ssid_cache_time = time.time()
+            return mapping
 
+        if primary_permission_error is not None:
+            raise primary_permission_error
+        if fallback_permission_error is not None:
+            raise fallback_permission_error
+
+        _LOGGER.debug(
+            "Could not resolve interface-to-SSID mapping via netifd or iwinfo; "
+            "AP entities will use raw interface names as SSID labels"
+        )
         return mapping
 
 
@@ -163,6 +180,8 @@ class ExtendedUbus(Ubus):
 
             return mapping
 
+        except PermissionError:
+            raise
         except Exception as exc:
             _LOGGER.debug("Error reading /etc/ethers: %s", exc)
             return {}
@@ -175,6 +194,8 @@ class ExtendedUbus(Ubus):
                 # Convert the data to an integer
                 return int(result["data"].strip())
             return None
+        except PermissionError:
+            raise
         except Exception as exc:
             _LOGGER.debug("Error reading connection tracking count: %s", exc)
             return None
@@ -193,10 +214,24 @@ class ExtendedUbus(Ubus):
           thermal_zone* entries rather than hwmon. Used as a fallback when
           hwmon yields no results.
         """
-        temperatures = await self._get_hwmon_temperatures()
+        hwmon_error = None
+        try:
+            temperatures = await self._get_hwmon_temperatures()
+        except PermissionError as exc:
+            hwmon_error = exc
+            temperatures = {}
         if not temperatures:
             _LOGGER.debug("No hwmon temperatures found, trying thermal_zone fallback")
-            temperatures = await self._get_thermal_zone_temperatures()
+            try:
+                temperatures = await self._get_thermal_zone_temperatures()
+            except PermissionError:
+                if hwmon_error is not None:
+                    raise hwmon_error
+                raise
+        if not temperatures and hwmon_error is not None:
+            # Both paths yielded no data; surface the hwmon permission error so
+            # the data manager can log the ACL hint once.
+            raise hwmon_error
         if not temperatures:
             if not getattr(self, "_temp_warning_logged", False):
                 _LOGGER.debug(
@@ -207,7 +242,7 @@ class ExtendedUbus(Ubus):
         return temperatures
 
     async def _get_hwmon_temperatures(self) -> dict:
-        """Read temperatures from /sys/class/hwmon/*/temp1_input."""
+        """Read temperatures from /sys/class/hwmon/*/temp*_input."""
         try:
             list_result = await self.api_call(
                 API_RPC_CALL,
@@ -222,34 +257,85 @@ class ExtendedUbus(Ubus):
 
             temperatures: dict = {}
             for entry in list_result["entries"]:
+                if not isinstance(entry, dict):
+                    continue
                 # /sys/class entries are *symlinks* on most kernels — accept both
                 if entry.get("type") not in ("directory", "symlink", "link"):
                     continue
 
-                hwmon_dir = entry["name"]
+                hwmon_dir = entry.get("name")
+                if not hwmon_dir:
+                    continue
                 hwmon_path = f"/sys/class/hwmon/{hwmon_dir}"
 
                 try:
                     # Read optional name file for a friendly sensor label
                     sensor_name = hwmon_dir  # safe default
-                    name_result = await self.file_read(f"{hwmon_path}/name")
+                    try:
+                        name_result = await self.file_read(f"{hwmon_path}/name")
+                    except PermissionError:
+                        raise
+                    except Exception as exc:
+                        _LOGGER.debug("hwmon: could not read %s/name: %s", hwmon_path, exc)
+                        name_result = None
                     _LOGGER.debug("hwmon %s/name => %s", hwmon_path, name_result)
                     if name_result and "data" in name_result:
-                        sensor_name = name_result["data"].strip()
+                        friendly_name = name_result["data"].strip()
+                        if friendly_name:
+                            sensor_name = friendly_name
 
-                    # Read temperature (milli-°C → °C)
-                    temp_path = f"{hwmon_path}/temp1_input"
-                    temp_result = await self.file_read(temp_path)
-                    _LOGGER.debug("hwmon %s => %s", temp_path, temp_result)
-                    if temp_result and "data" in temp_result:
-                        temperatures[sensor_name] = int(temp_result["data"].strip()) / 1000.0
-                    else:
-                        _LOGGER.debug("hwmon: no data field in temp result: %s", temp_result)
+                    # Discover all temp*_input files in this hwmon directory.
+                    temp_files: list[str] = []
+                    try:
+                        dir_result = await self.api_call(
+                            API_RPC_CALL,
+                            API_SUBSYS_FILE,
+                            "list",
+                            {"path": hwmon_path},
+                        )
+                        if isinstance(dir_result, dict) and isinstance(dir_result.get("entries"), list):
+                            for temp_entry in dir_result["entries"]:
+                                if not isinstance(temp_entry, dict):
+                                    continue
+                                temp_name = temp_entry.get("name", "")
+                                if temp_name.startswith("temp") and temp_name.endswith("_input"):
+                                    temp_files.append(temp_name)
+                    except PermissionError:
+                        raise
+                    except Exception as exc:
+                        _LOGGER.debug("hwmon: could not list %s: %s", hwmon_path, exc)
 
-                except (ValueError, TypeError) as exc:
-                    _LOGGER.debug("hwmon: error parsing temp from %s: %s", hwmon_path, exc)
+                    if not temp_files:
+                        temp_files = ["temp1_input"]
+
+                    for temp_name in sorted(temp_files):
+                        temp_path = f"{hwmon_path}/{temp_name}"
+                        try:
+                            temp_result = await self.file_read(temp_path)
+                            _LOGGER.debug("hwmon %s => %s", temp_path, temp_result)
+                            if not (temp_result and "data" in temp_result):
+                                _LOGGER.debug("hwmon: no data field in temp result: %s", temp_result)
+                                continue
+
+                            label = sensor_name
+                            if temp_name != "temp1_input":
+                                label = f"{sensor_name}-{temp_name[:-len('_input')]}"
+                            if label in temperatures:
+                                label = f"{label}-{hwmon_dir}"
+                            temperatures[label] = int(temp_result["data"].strip()) / 1000.0
+                        except PermissionError:
+                            raise
+                        except Exception as exc:
+                            _LOGGER.debug("hwmon: error reading %s: %s", temp_path, exc)
+
+                except PermissionError:
+                    raise
+                except Exception as exc:
+                    _LOGGER.debug("hwmon: skipping %s: %s", hwmon_path, exc)
 
             return temperatures
+        except PermissionError:
+            raise
         except Exception as exc:
             _LOGGER.debug("hwmon: error listing /sys/class/hwmon/: %s", exc)
             return {}
@@ -275,6 +361,8 @@ class ExtendedUbus(Ubus):
 
             temperatures: dict = {}
             for entry in list_result["entries"]:
+                if not isinstance(entry, dict):
+                    continue
                 zone_name = entry.get("name", "")
                 if not zone_name.startswith("thermal_zone"):
                     continue
@@ -286,46 +374,92 @@ class ExtendedUbus(Ubus):
                 try:
                     # Read optional type file for a friendly label
                     sensor_name = zone_name  # safe default
-                    type_result = await self.file_read(f"{zone_path}/type")
+                    try:
+                        type_result = await self.file_read(f"{zone_path}/type")
+                    except PermissionError:
+                        raise
+                    except Exception as exc:
+                        _LOGGER.debug("thermal: could not read %s/type: %s", zone_path, exc)
+                        type_result = None
                     _LOGGER.debug("thermal %s/type => %s", zone_path, type_result)
                     if type_result and "data" in type_result:
                         raw_type = type_result["data"].strip()
                         # Append zone index to avoid duplicates (e.g. "cpu-0", "cpu-1")
                         zone_index = zone_name.replace("thermal_zone", "")
-                        sensor_name = f"{raw_type}-{zone_index}" if zone_index else raw_type
+                        if raw_type:
+                            sensor_name = f"{raw_type}-{zone_index}" if zone_index else raw_type
 
-                    # Read temperature (milli-°C → °C)
-                    temp_result = await self.file_read(f"{zone_path}/temp")
+                    # Read temperature (sysfs thermal ABI is milli-°C)
+                    try:
+                        temp_result = await self.file_read(f"{zone_path}/temp")
+                    except PermissionError:
+                        raise
+                    except Exception as exc:
+                        _LOGGER.debug("thermal: could not read %s/temp: %s", zone_path, exc)
+                        temp_result = None
                     _LOGGER.debug("thermal %s/temp => %s", zone_path, temp_result)
                     if temp_result and "data" in temp_result:
-                        temp_raw = int(temp_result["data"].strip())
-                        # Values > 1000 are in milli-°C; small values are already °C
-                        temp_c = temp_raw / 1000.0 if temp_raw > 1000 else float(temp_raw)
+                        temp_c = int(temp_result["data"].strip()) / 1000.0
+                        if sensor_name in temperatures:
+                            sensor_name = f"{sensor_name}-{zone_name}"
                         temperatures[sensor_name] = temp_c
                     else:
                         _LOGGER.debug("thermal: no data field in temp result: %s", temp_result)
 
-                except (ValueError, TypeError) as exc:
-                    _LOGGER.debug("thermal: error parsing temp from %s: %s", zone_path, exc)
+                except PermissionError:
+                    raise
+                except Exception as exc:
+                    _LOGGER.debug("thermal: skipping %s: %s", zone_path, exc)
 
             return temperatures
 
+        except PermissionError:
+            raise
         except Exception as exc:
             _LOGGER.debug("thermal: error listing /sys/class/thermal/: %s", exc)
             return {}
 
-    async def get_dhcp_clients_count(self):
-        """Read DHCP leases file and count non-empty lines to determine client count."""
+    async def get_dhcp_clients_count(self, dhcp_software: str = "dnsmasq"):
+        """Count active DHCP clients for dnsmasq or odhcpd."""
         try:
-            result = await self.file_read("/tmp/dhcp.leases")
+            if dhcp_software == "odhcpd":
+                result = await self.get_dhcp_method("ipv4leases")
+                if not isinstance(result, dict):
+                    return 0
+                count = 0
+                for device in (result.get("device") or {}).values():
+                    if not isinstance(device, dict):
+                        continue
+                    leases = device.get("leases", [])
+                    if isinstance(leases, list):
+                        count += len(leases)
+                return count
+
+            if dhcp_software == "none":
+                return 0
+
+            leasefile = "/tmp/dhcp.leases"
+            try:
+                uci_result = await self.get_uci_config("dhcp", "dnsmasq")
+                if isinstance(uci_result, dict) and "values" in uci_result:
+                    values = uci_result["values"]
+                    if isinstance(values, dict):
+                        first = next(iter(values.values()), {})
+                        if isinstance(first, dict):
+                            leasefile = first.get("leasefile") or leasefile
+            except PermissionError:
+                raise
+            except Exception as exc:
+                _LOGGER.debug("Could not read dnsmasq leasefile setting: %s", exc)
+
+            result = await self.file_read(leasefile)
             if result and "data" in result:
-                # Count non-empty lines
-                lines = result["data"].splitlines()
-                client_count = sum(1 for line in lines if line.strip())
-                return client_count
+                return sum(1 for line in result["data"].splitlines() if line.strip())
             return 0
+        except PermissionError:
+            raise
         except Exception as exc:
-            _LOGGER.debug("Error reading DHCP leases file: %s", exc)
+            _LOGGER.debug("Error reading DHCP leases: %s", exc)
             return 0
 
     async def get_dhcp_method(self, method):
@@ -495,7 +629,7 @@ class ExtendedUbus(Ubus):
             # Dictionary format with "results" key - normalize MAC addresses to uppercase
             sta_devices.extend(
                 device["mac"].upper()
-                for device in result.get("results", [])
+                for device in (result.get("results") or [])
                 if isinstance(device, dict) and "mac" in device
             )
         return sta_devices
@@ -513,7 +647,7 @@ class ExtendedUbus(Ubus):
             devices_list = result
         elif isinstance(result, dict):
             # Dictionary format with "results" key
-            devices_list = result.get("results", [])
+            devices_list = result.get("results") or []
         else:
             _LOGGER.warning(
                 "Unexpected result type in parse_sta_statistics: %s",
@@ -534,7 +668,10 @@ class ExtendedUbus(Ubus):
 
     def parse_ap_devices(self, result):
         """Parse access point devices from the ubus result."""
-        return list(result.get("devices", []))
+        if not isinstance(result, dict):
+            return []
+        devices = result.get("devices", [])
+        return list(devices) if isinstance(devices, list) else []
 
     def parse_ap_info(self, result, ap_device):
         """Parse access point information from the ubus result."""
@@ -559,25 +696,33 @@ class ExtendedUbus(Ubus):
     def parse_hostapd_sta_devices(self, result):
         """Parse station devices from hostapd ubus result."""
         sta_devices = []
-        if not result:
+        if not result or not isinstance(result, dict):
             return sta_devices
 
-        for key in result.get("clients", {}):
-            device = result["clients"][key]
-            if device.get("authorized"):
-                sta_devices.append(key)
+        clients = result.get("clients", {})
+        if not isinstance(clients, dict):
+            return sta_devices
+        for key, device in clients.items():
+            if isinstance(device, dict) and device.get("authorized"):
+                # hostapd uses lowercase MAC keys (MACSTR); normalize them to
+                # match the rest of the integration.
+                sta_devices.append(key.upper())
         return sta_devices
 
     def parse_hostapd_sta_statistics(self, result):
         """Parse detailed station statistics from hostapd ubus result."""
         sta_statistics = {}
-        if not result:
+        if not result or not isinstance(result, dict):
             return sta_statistics
 
-        # hostapd format - each device has detailed statistics
-        for mac, device in result.get("clients", {}).items():
-            if device.get("authorized"):
-                sta_statistics[mac] = device
+        # hostapd format - each device has detailed statistics keyed by a
+        # lowercase MAC address; normalize to uppercase for lookups.
+        clients = result.get("clients", {})
+        if not isinstance(clients, dict):
+            return sta_statistics
+        for mac, device in clients.items():
+            if isinstance(device, dict) and device.get("authorized"):
+                sta_statistics[mac.upper()] = device
         return sta_statistics
 
     async def get_all_sta_data_batch(self, ap_devices: list[str], is_hostapd=False):
@@ -614,6 +759,7 @@ class ExtendedUbus(Ubus):
             return {}
 
         sta_data = {}
+        permission_error = None
         for ap_device, result in results:
             try:
                 if isinstance(result, dict) and result:
@@ -627,6 +773,10 @@ class ExtendedUbus(Ubus):
                             "devices": self.parse_sta_devices(result),
                             "statistics": self.parse_sta_statistics(result),
                         }
+                elif isinstance(result, PermissionError):
+                    _LOGGER.debug("Permission denied in batch call for %s: %s", ap_device, result)
+                    permission_error = permission_error or result
+                    continue
                 elif isinstance(result, Exception):
                     _LOGGER.error("Exception in batch call for %s: %s", ap_device, result)
                     continue
@@ -635,6 +785,8 @@ class ExtendedUbus(Ubus):
                     continue
             except (IndexError, KeyError) as exc:
                 _LOGGER.debug("Error parsing sta data index %s: %s", ap_device, exc)
+        if not sta_data and permission_error is not None:
+            raise permission_error
         return sta_data
 
     async def get_all_ap_info_batch(self, ap_devices: list[str]):
@@ -661,6 +813,7 @@ class ExtendedUbus(Ubus):
             return {}
 
         ap_info_data = {}
+        permission_error = None
         for ap_device, result in results:
             try:
                 if isinstance(result, dict) and result:
@@ -674,6 +827,10 @@ class ExtendedUbus(Ubus):
                         )
                     else:
                         _LOGGER.debug("Skipping AP device %s - no SSID found", ap_device)
+                elif isinstance(result, PermissionError):
+                    _LOGGER.debug("Permission denied in batch call for %s: %s", ap_device, result)
+                    permission_error = permission_error or result
+                    continue
                 elif isinstance(result, Exception):
                     _LOGGER.error("Exception in batch call for %s: %s", ap_device, result)
                     continue
@@ -683,91 +840,40 @@ class ExtendedUbus(Ubus):
             except (IndexError, KeyError) as exc:
                 _LOGGER.debug("Error parsing AP info for %s: %s", ap_device, exc)
 
+        if not ap_info_data and permission_error is not None:
+            raise permission_error
         return ap_info_data
 
     # RC (service control) specific methods
     async def list_services(self, include_status=False):
         """List available services, optionally including their status."""
-        if not include_status:
-            return await self.api_call(API_RPC_CALL, API_SUBSYS_RC, API_METHOD_LIST)
-
         service_list_result = await self.api_call(API_RPC_CALL, API_SUBSYS_RC, API_METHOD_LIST)
-        if not service_list_result:
-            _LOGGER.warning("Failed to get service list from RC")
+        if not include_status:
+            return service_list_result
+
+        if not isinstance(service_list_result, dict) or not service_list_result:
+            _LOGGER.debug("Failed to get service list from RC")
             return {}
 
         _LOGGER.debug("Got service list: %s", service_list_result)
 
-        # Also get procd service list to augment running status
-        procd_services = await self.api_call(API_RPC_CALL, "service", API_METHOD_LIST) or {}
+        # rpcd's rc list already returns start/enabled/running for every
+        # service.  Calling it again per service used to re-run every init
+        # script (the cause of the redundant double query); only query procd
+        # to augment running status when needed.
+        try:
+            procd_services = await self.api_call(API_RPC_CALL, "service", API_METHOD_LIST) or {}
+        except Exception as exc:
+            _LOGGER.debug("Could not get procd service list: %s", exc)
+            procd_services = {}
+        if not isinstance(procd_services, dict):
+            procd_services = {}
 
-        # Build batch calls for each service status
         services_with_status = {}
-        prepared_calls: list[PreparedCall] = []
-
-        for service_name in service_list_result:
-            # Use "list" method with service name to get specific service status
-            prepared_calls.append(
-                PreparedCall(
-                    rpc_method=API_RPC_CALL,
-                    subsystem=API_SUBSYS_RC,
-                    method=API_METHOD_LIST,
-                    params={"name": service_name},
-                    rpc_id=service_name,
-                )
+        for service_name, service_status in service_list_result.items():
+            services_with_status[service_name] = self._parse_service_status(
+                service_status, service_name, procd_services
             )
-
-        # Execute batch call for all service statuses
-        if prepared_calls:
-            _LOGGER.debug("Executing batch call for %d services", len(prepared_calls))
-            if status_results := await self.batch_call(prepared_calls):
-                _LOGGER.debug("Got %d status results", len(status_results))
-                for service_name, result in status_results:
-                    _LOGGER.debug("Processing result for service %s: %s", service_name, result)
-
-                    if isinstance(result, dict):
-                        if service_name in result:
-                            service_status = result[service_name]
-                            _LOGGER.debug(
-                                "Extracted service status for %s: %s",
-                                service_name,
-                                service_status,
-                            )
-
-                            # Parse service status - OpenWrt RC returns different formats
-                            parsed_status = self._parse_service_status(service_status, service_name, procd_services)
-                            services_with_status[service_name] = parsed_status
-                        else:
-                            _LOGGER.debug(
-                                "Service %s not found in response dict, using default",
-                                service_name,
-                            )
-                            services_with_status[service_name] = {
-                                "running": False,
-                                "enabled": False,
-                            }
-                    elif isinstance(result, Exception):
-                        _LOGGER.error(
-                            "Exception for service %s: %s, using default",
-                            service_name,
-                            result,
-                        )
-                        services_with_status[service_name] = {
-                            "running": False,
-                            "enabled": False,
-                        }
-                    else:
-                        _LOGGER.error(
-                            "Unexpected result type for service %s: %s, using default",
-                            service_name,
-                            type(result),
-                        )
-                        services_with_status[service_name] = {
-                            "running": False,
-                            "enabled": False,
-                        }
-            else:
-                _LOGGER.warning("Batch call returned no results")
 
         _LOGGER.debug("Final services with status: %s", services_with_status)
         return services_with_status
@@ -799,22 +905,18 @@ class ExtendedUbus(Ubus):
             enabled = status_data.get("enabled", False)
             start_priority = status_data.get("start", 0)
 
-            # Augment with procd data if it's considered not running by RC
-            if procd_services and not running:
-                if service_name in procd_services:
-                    service_procd = procd_services[service_name]
-                    
-                    if "instances" in service_procd:
-                        # Standard service with daemon processes
-                        instances = service_procd["instances"]
+            # Augment with procd data if it's considered not running by RC.
+            # procd omits "instances" for services that have none running
+            # (or non-daemon entries), so absence must not imply running.
+            if procd_services and not running and service_name in procd_services:
+                service_procd = procd_services[service_name]
+                if isinstance(service_procd, dict):
+                    instances = service_procd.get("instances")
+                    if isinstance(instances, dict):
                         for inst in instances.values():
-                            if inst.get("running"):
+                            if isinstance(inst, dict) and inst.get("running"):
                                 running = True
                                 break
-                    else:
-                        # Non-daemon service registered as active in procd 
-                        # (e.g., adblock-fast with custom 'data', or qosmate with empty dict)
-                        running = True
 
             _LOGGER.debug(
                 "Service %s: running=%s, enabled=%s, start=%s",
@@ -878,6 +980,8 @@ class ExtendedUbus(Ubus):
             _LOGGER.debug("No hostapd interfaces found in ubus list")
             return False
 
+        except PermissionError:
+            raise
         except Exception as exc:
             _LOGGER.warning("Failed to check hostapd availability: %s", exc)
             return False
@@ -917,71 +1021,61 @@ class ExtendedUbus(Ubus):
         """Get neighbor table entries (ARP and NDP) using ip neigh commands.
 
         Returns:
-            dict: Dictionary with 'ipv4' and 'ipv6' neighbor entries, or error indicator
+            dict: Dictionary with 'ipv4' and 'ipv6' neighbor entries.  If one
+            address family is denied by the ACL the other is still returned;
+            a permission_error key carries the exception for logging.
         """
         result = {
             "ipv4": [],
-            "ipv6": []
+            "ipv6": [],
         }
+        permission_errors = []
 
-        try:
-            # Execute /sbin/ip -4 neigh show (IPv4)
+        for ip_version, flag in (("ipv4", "-4"), ("ipv6", "-6")):
             try:
-                ipv4_result = await self.api_call(
+                cmd_result = await self.api_call(
                     API_RPC_CALL,
                     "file",
                     "exec",
                     {
                         "command": "/sbin/ip",
-                        "params": ["-4", "neigh", "show"]
-                    }
+                        "params": [flag, "neigh", "show"],
+                    },
                 )
-                if ipv4_result and "stdout" in ipv4_result:
-                    result["ipv4"] = self._parse_ip_neigh_output(ipv4_result["stdout"], "ipv4")
+                if not isinstance(cmd_result, dict):
+                    continue
+                exit_code = cmd_result.get("code", 0)
+                if exit_code not in (0, None):
+                    _LOGGER.debug(
+                        "/sbin/ip %s neigh show exited with code %s: %s",
+                        flag,
+                        exit_code,
+                        cmd_result.get("stderr", ""),
+                    )
+                    continue
+                stdout = cmd_result.get("stdout", "")
+                if stdout:
+                    result[ip_version] = self._parse_ip_neigh_output(stdout, ip_version)
             except PermissionError as exc:
-                _LOGGER.warning(
-                    "Permission denied for '/sbin/ip -4 neigh show'. "
-                    "To enable wired device tracking, configure ubus ACL to allow: "
-                    '"/sbin/ip -[46] neigh show" in file.exec permissions. '
-                    "Session ID: %s",
-                    self.session_id or "None"
+                permission_errors.append(exc)
+                _LOGGER.debug(
+                    "Permission denied for '/sbin/ip %s neigh show': %s",
+                    flag,
+                    exc,
                 )
-                _LOGGER.debug("Permission error details: %s", exc)
-                return {"error": "permission_denied"}
             except Exception as exc:
-                _LOGGER.debug("IPv4 neighbor query error: %s", exc)
+                _LOGGER.debug("IPv%s neighbor query error: %s", flag[1:], exc)
 
-            # Execute /sbin/ip -6 neigh show (IPv6)
-            try:
-                ipv6_result = await self.api_call(
-                    API_RPC_CALL,
-                    "file",
-                    "exec",
-                    {
-                        "command": "/sbin/ip",
-                        "params": ["-6", "neigh", "show"]
-                    }
-                )
-                if ipv6_result and "stdout" in ipv6_result:
-                    result["ipv6"] = self._parse_ip_neigh_output(ipv6_result["stdout"], "ipv6")
-            except PermissionError as exc:
-                _LOGGER.warning(
-                    "Permission denied for '/sbin/ip -6 neigh show'. "
-                    "To enable wired device tracking, configure ubus ACL to allow: "
-                    '"/sbin/ip -[46] neigh show" in file.exec permissions. '
-                    "Session ID: %s",
-                    self.session_id or "None"
-                )
-                _LOGGER.debug("Permission error details: %s", exc)
-                return {"error": "permission_denied"}
-            except Exception as exc:
-                _LOGGER.debug("IPv6 neighbor query error: %s", exc)
+        if permission_errors:
+            result["permission_error"] = permission_errors[0]
+            if not result["ipv4"] and not result["ipv6"]:
+                result["error"] = "permission_denied"
 
-            _LOGGER.debug("Found %d IPv4 and %d IPv6 neighbors", len(result["ipv4"]), len(result["ipv6"]))
-
-        except Exception as exc:
-            _LOGGER.error("Error getting IP neighbors, Session ID: %s - %s", self.session_id or "None", exc)
-
+        _LOGGER.debug(
+            "Found %d IPv4 and %d IPv6 neighbors",
+            len(result["ipv4"]),
+            len(result["ipv6"]),
+        )
         return result
 
     def _parse_ip_neigh_output(self, output, ip_version):

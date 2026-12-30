@@ -201,6 +201,30 @@ SENSOR_DESCRIPTIONS = [
 ]
 
 
+def _allocate_temperature_keys(
+    sensor_names,
+    used_keys: set[str] | None = None,
+) -> dict[str, str]:
+    """Map raw temperature sensor names to unique snake_case keys.
+
+    Names are sorted so key allocation is deterministic across restarts.
+    Collisions (for example ``cpu-thermal`` and ``cpu_thermal``) get a
+    numeric suffix instead of overwriting each other's entity.
+    """
+    used = used_keys if used_keys is not None else set()
+    mapping: dict[str, str] = {}
+    for sensor_name in sorted(sensor_names):
+        base = sensor_name.replace("-", "_")
+        candidate = base
+        suffix = 2
+        while candidate in used:
+            candidate = f"{base}_{suffix}"
+            suffix += 1
+        used.add(candidate)
+        mapping[sensor_name] = candidate
+    return mapping
+
+
 def _remove_stale_temperature_entities(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -265,6 +289,8 @@ async def async_setup_entry(
 
     # Track known temperature sensors so we can dynamically discover new ones
     known_temperature_sensors: set[str] = set()
+    temperature_key_map: dict[str, str] = {}
+    used_temperature_keys: set[str] = set()
 
     # Fetch initial data
     await coordinator.async_config_entry_first_refresh()
@@ -272,15 +298,18 @@ async def async_setup_entry(
     entities = [SystemInfoSensor(coordinator, description) for description in SENSOR_DESCRIPTIONS]
 
     # Add temperature sensors dynamically based on available sensors
-    if coordinator.data and "system_temperatures" in coordinator.data:
-        temperatures = coordinator.data["system_temperatures"]
+    temperatures = (coordinator.data or {}).get("system_temperatures")
+    if isinstance(temperatures, dict):
+        temperature_key_map.update(
+            _allocate_temperature_keys(temperatures.keys(), used_temperature_keys)
+        )
         for sensor_name, temp_value in temperatures.items():
             # Normalize key to snake_case: kernel names may contain hyphens
             # (e.g. "cpu-thermal-0") which would break the integration's
             # snake_case-only convention for keys and unique_ids.
-            normalized_key = sensor_name.replace("-", "_")
+            normalized_key = temperature_key_map[sensor_name]
             # Normalize display name to Title Case to match existing sensors
-            # ("CPU Usage", "Free Memory", etc.). Underscores → spaces first.
+            # ("CPU Usage", "Free Memory", etc.). Underscores -> spaces first.
             normalized_name = sensor_name.replace("_", " ").replace("-", " ").title()
             temp_description = SensorEntityDescription(
                 key=f"temperature_{normalized_key}",
@@ -291,7 +320,7 @@ async def async_setup_entry(
                 icon="mdi:thermometer",
                 entity_category=None,
             )
-            entities.append(SystemInfoSensor(coordinator, temp_description))
+            entities.append(SystemInfoSensor(coordinator, temp_description, sensor_name))
             known_temperature_sensors.add(sensor_name)
 
         # Temperature keys changed across versions; registry entries left by
@@ -300,8 +329,8 @@ async def async_setup_entry(
         # wipe valid entries.
         if temperatures:
             current_unique_ids = {
-                f"{entry.data[CONF_HOST]}_temperature_{name.replace('-', '_')}"
-                for name in temperatures
+                f"{entry.data[CONF_HOST]}_temperature_{normalized_key}"
+                for normalized_key in temperature_key_map.values()
             }
             _remove_stale_temperature_entities(hass, entry, current_unique_ids)
 
@@ -311,13 +340,18 @@ async def async_setup_entry(
             return
 
         temperatures = coordinator.data.get("system_temperatures", {}) or {}
+        if not isinstance(temperatures, dict):
+            return
         new_sensor_names = set(temperatures) - known_temperature_sensors
         if not new_sensor_names:
             return
 
+        temperature_key_map.update(
+            _allocate_temperature_keys(new_sensor_names, used_temperature_keys)
+        )
         new_entities = []
         for sensor_name in sorted(new_sensor_names):
-            normalized_key = sensor_name.replace("-", "_")
+            normalized_key = temperature_key_map[sensor_name]
             normalized_name = sensor_name.replace("_", " ").replace("-", " ").title()
             temp_description = SensorEntityDescription(
                 key=f"temperature_{normalized_key}",
@@ -328,7 +362,7 @@ async def async_setup_entry(
                 icon="mdi:thermometer",
                 entity_category=None,
             )
-            new_entities.append(SystemInfoSensor(coordinator, temp_description))
+            new_entities.append(SystemInfoSensor(coordinator, temp_description, sensor_name))
             known_temperature_sensors.add(sensor_name)
 
         if new_entities:
@@ -357,10 +391,12 @@ class SystemInfoSensor(CoordinatorEntity, SensorEntity):
         self,
         coordinator: SharedDataUpdateCoordinator,
         description: SensorEntityDescription,
+        temperature_sensor_name: str | None = None,
     ) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator)
         self.entity_description = description
+        self._temperature_sensor_name = temperature_sensor_name
         self._host = coordinator.data_manager.entry.data[CONF_HOST]
         self._attr_unique_id = f"{self._host}_{description.key}"
         self._attr_has_entity_name = True
@@ -467,8 +503,13 @@ class SystemInfoSensor(CoordinatorEntity, SensorEntity):
         elif key == "conntrack_count":
             return self.coordinator.data.get("conntrack_count")
         elif key.startswith("temperature_"):
-            sensor_name = key[12:]
             temperatures = self.coordinator.data.get("system_temperatures", {})
+            if not isinstance(temperatures, dict):
+                return None
+            if self._temperature_sensor_name is not None:
+                return temperatures.get(self._temperature_sensor_name)
+            # Fallback for entities constructed without a raw sensor name
+            sensor_name = key[12:]
             if sensor_name in temperatures:
                 return temperatures[sensor_name]
             return temperatures.get(sensor_name.replace("_", "-"))

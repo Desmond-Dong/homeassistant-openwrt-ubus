@@ -115,6 +115,14 @@ class PresenceFastPoller:
                 self._warned = False
             except asyncio.CancelledError:
                 raise
+            except PermissionError as exc:
+                self._data_manager._log_permission_error(
+                    "presence_fast",
+                    exc,
+                    "Presence fast-poll requires ubus ACL permissions for "
+                    "'hostapd.*' get_clients and ubus list.",
+                )
+                self._last_success = None
             except Exception as exc:
                 if not self._warned:
                     _LOGGER.warning("Presence fast-poll error (falling back to normal polling): %s", exc)
@@ -139,13 +147,19 @@ class PresenceFastPoller:
             else []
         )
 
+        if not interfaces:
+            # A transient ubus failure or a router with no hostapd objects must
+            # not be treated as "all clients disconnected".  Leave state and
+            # freshness untouched so trackers fall back to normal polling.
+            _LOGGER.debug("Presence fast-poll: no hostapd interfaces found")
+            return
+
         current: set[str] = set()
-        if interfaces:
-            sta_data = await client.get_all_sta_data_batch(interfaces, is_hostapd=True)
-            for ap_info in sta_data.values():
-                for mac in ap_info.get("devices", []):
-                    if mac:
-                        current.add(mac.upper())
+        sta_data = await client.get_all_sta_data_batch(interfaces, is_hostapd=True)
+        for ap_info in sta_data.values():
+            for mac in ap_info.get("devices", []):
+                if mac:
+                    current.add(mac.upper())
 
         previous = dict(self._clients)
         known = set(previous) | current

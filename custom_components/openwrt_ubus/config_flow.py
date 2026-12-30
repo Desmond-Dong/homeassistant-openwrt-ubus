@@ -278,11 +278,14 @@ async def get_connected_wifi_devices(hass: HomeAssistant, data: dict[str, Any]) 
                 lease_result = await ubus.file_read(leasefile)
                 if lease_result and "data" in lease_result:
                     for line in lease_result["data"].splitlines():
-                        hosts = line.split(" ")
+                        hosts = line.split()
                         if len(hosts) >= 4:
                             mac_upper = hosts[1].upper()
+                            hostname = hosts[3]
+                            if hostname == "*":
+                                hostname = ""
                             if mac_upper not in mac2name:
-                                mac2name[mac_upper] = hosts[3]
+                                mac2name[mac_upper] = hostname
             elif dhcp_software == "odhcpd":
                 result = await ubus.get_dhcp_method("ipv4leases")
                 if result and "device" in result:
@@ -292,8 +295,11 @@ async def get_connected_wifi_devices(hass: HomeAssistant, data: dict[str, Any]) 
                             if mac and len(mac) == 12:
                                 mac = ":".join(mac[i: i + 2] for i in range(0, len(mac), 2))
                                 mac_upper = mac.upper()
+                                hostname = lease.get("hostname", "")
+                                if hostname == "*":
+                                    hostname = ""
                                 if mac_upper not in mac2name:
-                                    mac2name[mac_upper] = lease.get("hostname", "")
+                                    mac2name[mac_upper] = hostname
         except Exception as exc:
             _LOGGER.debug("Failed to get hostname mappings (non-fatal): %s", exc)
 

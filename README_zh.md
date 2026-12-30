@@ -164,6 +164,7 @@ cat > /usr/share/rpcd/acl.d/root.json << 'EOF'
         "*": ["*"]
       },
       "file": {
+        "/sbin/ip": [ "exec" ],
         "/usr/sbin/nlbw": [ "exec" ]
       }
     }

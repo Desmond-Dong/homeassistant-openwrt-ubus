@@ -368,8 +368,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Register topology panel (only once, re-registers on reload)
     await async_register_topology_panel(hass, entry)
 
-    # Optional near-real-time presence fast-poll (HA-side only, no router footprint)
-    if get_config_value(entry, CONF_PRESENCE_FAST_POLL_ENABLED, DEFAULT_PRESENCE_FAST_POLL_ENABLED):
+    # Optional near-real-time presence fast-poll (HA-side only, no router
+    # footprint).  It polls hostapd client lists, so only enable it in
+    # hostapd wireless mode.
+    fast_poll_enabled = get_config_value(
+        entry, CONF_PRESENCE_FAST_POLL_ENABLED, DEFAULT_PRESENCE_FAST_POLL_ENABLED
+    )
+    wireless_software = get_config_value(
+        entry, CONF_WIRELESS_SOFTWARE, DEFAULT_WIRELESS_SOFTWARE
+    )
+    if fast_poll_enabled and wireless_software == "hostapd":
         from .presence_fast import PresenceFastPoller
 
         presence_fast = PresenceFastPoller(
@@ -377,6 +385,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         await presence_fast.start()
         hass.data[DOMAIN][f"presence_fast_{entry.entry_id}"] = presence_fast
+    elif fast_poll_enabled:
+        _LOGGER.info(
+            "Presence fast-poll is only supported with wireless_software=hostapd; "
+            "skipping for %s",
+            entry.title,
+        )
 
     return True
 
